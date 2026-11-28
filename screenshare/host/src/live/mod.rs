@@ -57,9 +57,6 @@ pub struct Live {
 impl Live {
     pub fn start(s: &Settings, controls: Arc<Controls>) -> Result<Live, String> {
         let url = s.ws_url().ok_or("Set a server under Connection")?;
-        if s.host_token.trim().is_empty() {
-            return Err("Set a host token under Connection".into());
-        }
         let socket = UdpSocket::bind(("0.0.0.0", s.udp_port)).map_err(|e| format!("Can't open UDP port {}: {e}", s.udp_port))?;
         let port = socket.local_addr().map(|a| a.port()).unwrap_or(0);
         let lan = SocketAddr::new(lan_ip(), port);
@@ -102,7 +99,7 @@ impl Live {
         {
             let cfg = signal::SignalConfig {
                 url,
-                token: s.host_token.trim().to_string(),
+                owner: s.owner.clone(),
                 room: s.room.clone(),
                 key: s.password.clone(),
                 max_viewers: s.max_viewers,

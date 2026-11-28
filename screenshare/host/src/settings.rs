@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
-    /// The signaling site on the droplet, e.g. "https://live.example.com".
+    /// The relay site, e.g. "https://live.example.com".
     pub server: String,
-    /// HOST_TOKEN from the droplet's .env. Lets this PC open a room.
-    pub host_token: String,
+    /// Random secret made on first run, never shown. The relay gives a room to
+    /// whoever opens it first and only lets the same owner take it back later
+    /// (e.g. after a reconnect), so nobody else can hijack the room name.
+    pub owner: String,
     /// Room name in the link (letters, digits, - and _).
     pub room: String,
     /// Room password. It goes in the link, so anyone with the link can watch.
@@ -37,8 +39,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             server: String::new(),
-            host_token: String::new(),
-            room: "live".into(),
+            owner: random_secret(),
+            room: random_room(),
             password: random_password(),
             height: 1080,
             fps: 60,
@@ -79,7 +81,11 @@ impl Settings {
         self.server = self.server.trim().trim_end_matches('/').to_string();
         self.room = self.room.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
         if self.room.is_empty() {
-            self.room = "live".into();
+            self.room = random_room();
+        }
+        self.owner = self.owner.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+        if self.owner.len() < 16 {
+            self.owner = random_secret();
         }
         self.password = self.password.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
         if self.password.len() < 4 {
@@ -121,8 +127,20 @@ impl Settings {
 }
 
 pub fn random_password() -> String {
-    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut bytes = [0u8; 12];
+    random_string(b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", 12)
+}
+
+/// Default room name, so friends sharing one relay don't all land on "live".
+fn random_room() -> String {
+    random_string(b"abcdefghijkmnpqrstuvwxyz23456789", 6)
+}
+
+fn random_secret() -> String {
+    random_string(b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", 32)
+}
+
+fn random_string(alphabet: &[u8], len: usize) -> String {
+    let mut bytes = vec![0u8; len];
     let _ = getrandom::fill(&mut bytes);
-    bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+    bytes.iter().map(|b| alphabet[*b as usize % alphabet.len()] as char).collect()
 }

@@ -59,12 +59,11 @@ function renderSettings() {
   $("audioKbps").value = s.audio_kbps;
   $("audioKbps").disabled = !s.audio;
   $("server").value = s.server;
-  $("token").value = s.host_token;
   $("room").value = s.room;
   $("maxViewers").value = s.max_viewers;
   $("udpPort").value = s.udp_port;
   renderBitrate();
-  if (!s.server || !s.host_token) $("connection").open = true;
+  if (!s.server) $("connection").open = true;
 }
 
 function renderBitrate() {
@@ -205,7 +204,6 @@ bind("monitor", "monitor", Number, true);
 bind("audio", "audio", Boolean, true);
 bind("audioKbps", "audio_kbps", Number, true);
 bind("server", "server", (v) => v.trim(), false);
-bind("token", "host_token", (v) => v.trim(), false);
 bind("room", "room", (v) => v.trim(), false);
 bind("maxViewers", "max_viewers", (v) => Math.max(1, Math.min(20, Number(v) || 10)), false);
 bind("udpPort", "udp_port", (v) => Math.max(0, Math.min(65535, Number(v) || 0)), false);
@@ -261,7 +259,7 @@ function fakeInvoke(cmd, args) {
     live: false,
     t0: 0,
     settings: {
-      server: "https://live.example.com", host_token: "secret", room: "live", password: "k7Qm2xPa9fTe",
+      server: "https://live.example.com", owner: "x", room: "k3m9qz", password: "k7Qm2xPa9fTe",
       height: 1080, fps: 60, bitrate_kbps: 8000, quality: 0, keyframe_secs: 0, audio: true, audio_kbps: 128,
       monitor: 0, max_viewers: 10, udp_port: 0,
     },

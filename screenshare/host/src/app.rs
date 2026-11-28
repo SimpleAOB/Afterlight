@@ -161,7 +161,6 @@ fn save_settings(app: AppHandle, st: State<AppState>, mut settings: Settings) ->
         return Ok(());
     }
     let net_changed = old.server != settings.server
-        || old.host_token != settings.host_token
         || old.room != settings.room
         || old.password != settings.password
         || old.max_viewers != settings.max_viewers

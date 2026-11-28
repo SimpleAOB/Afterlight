@@ -123,9 +123,7 @@ function preferH264(transceiver) {
 async function startPeer() {
   closePeer();
   clearTimeout(retryTimer);
-  // ?relay in the link forces the TURN relay (for troubleshooting).
-  const relayOnly = new URLSearchParams(location.search).has("relay");
-  const peer = new RTCPeerConnection({ iceServers: ice, bundlePolicy: "max-bundle", iceTransportPolicy: relayOnly ? "relay" : "all" });
+  const peer = new RTCPeerConnection({ iceServers: ice, bundlePolicy: "max-bundle" });
   pc = peer;
   const vt = peer.addTransceiver("video", { direction: "recvonly" });
   const at = peer.addTransceiver("audio", { direction: "recvonly" });
@@ -214,8 +212,6 @@ async function updateStats() {
   }
   if (pair) {
     lines.push(`Ping    ${((pair.currentRoundTripTime || 0) * 1000).toFixed(0)} ms`);
-    const local = report.get(pair.localCandidateId);
-    if (local) lines.push(`Route   ${local.candidateType === "relay" ? "relayed (TURN)" : "direct"}`);
   }
   if (a) lines.push(`Audio   ${a.codecId ? "Opus" : "?"}`);
   $("stats").textContent = lines.join("\n");

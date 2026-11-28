@@ -1,7 +1,7 @@
 //! Headless test mode for non-Windows machines: streams a pre-encoded H.264
 //! file plus a test tone through the same network code the real app uses.
 //!
-//!   AfterlightShare --server http://127.0.0.1:8080 --token T --room test --key pass --h264 clip.h264 [--fps 30]
+//!   AfterlightShare --server http://127.0.0.1:8080 --room test --key pass --h264 clip.h264 [--fps 30]
 //!
 //! The file must be Annex B with access unit delimiters
 //! (ffmpeg ... -c:v libx264 -x264-params aud=1 -bsf:v h264_mp4toannexb out.h264).
@@ -51,7 +51,6 @@ fn access_units(data: &[u8]) -> Vec<(Arc<[u8]>, bool)> {
 pub fn run() {
     let mut s = Settings::default();
     s.server = arg("--server").unwrap_or_else(|| "http://127.0.0.1:8080".into());
-    s.host_token = arg("--token").unwrap_or_default();
     s.room = arg("--room").unwrap_or_else(|| "test".into());
     s.password = arg("--key").unwrap_or_else(|| "testpass".into());
     if let Some(p) = arg("--udp-port") {

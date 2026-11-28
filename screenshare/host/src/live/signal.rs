@@ -16,7 +16,7 @@ use super::Ev;
 /// What the signaling server told us.
 #[derive(Debug)]
 pub enum SigEvent {
-    /// Room is open. ICE servers (STUN/TURN) as the server hands them to browsers.
+    /// Room is open. ICE servers (STUN) as the server hands them to browsers.
     Ready { ice: Vec<Value> },
     Join { id: String, name: String },
     Leave { id: String },
@@ -27,7 +27,7 @@ pub enum SigEvent {
 
 pub struct SignalConfig {
     pub url: String,
-    pub token: String,
+    pub owner: String,
     pub room: String,
     pub key: String,
     pub max_viewers: u32,
@@ -77,7 +77,7 @@ fn session(
 ) -> Result<(), (String, bool)> {
     let (mut ws, _) = tungstenite::connect(cfg.url.as_str()).map_err(|e| (format!("Can't reach the server: {e}"), false))?;
     set_timeout(&mut ws, Duration::from_millis(20));
-    let hello = json!({ "t": "host", "token": cfg.token, "room": cfg.room, "key": cfg.key, "maxViewers": cfg.max_viewers });
+    let hello = json!({ "t": "host", "owner": cfg.owner, "room": cfg.room, "key": cfg.key, "maxViewers": cfg.max_viewers });
     ws.send(Message::text(hello.to_string())).map_err(|e| (e.to_string(), false))?;
     // Anything queued for a previous connection is stale.
     while out.try_recv().is_ok() {}
@@ -100,7 +100,7 @@ fn session(
                     "signal" => SigEvent::Signal { id: s("id"), data: v.get("data").cloned().unwrap_or(Value::Null) },
                     "error" => {
                         let code = s("code");
-                        let fatal = code == "auth" || code == "bad" || code == "replaced";
+                        let fatal = code == "taken" || code == "bad" || code == "replaced";
                         return Err((s("msg"), fatal));
                     }
                     _ => continue,

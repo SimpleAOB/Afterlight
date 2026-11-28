@@ -1,14 +1,17 @@
 // Afterlight Share signaling server.
 //
-// Does three small jobs and nothing else:
+// Does two small jobs and nothing else:
 //   1. Serves the viewer web page (public/).
 //   2. Relays the WebRTC handshake (SDP offer/answer and ICE candidates)
 //      between AfterlightShare.exe (the "host") and each browser ("viewer").
-//   3. Hands out short-lived TURN credentials for the coturn relay that runs
-//      next to it, for viewers whose network blocks a direct connection.
 //
 // Video and audio never pass through here: they go straight from the host's
-// PC to each viewer (or, rarely, through coturn).
+// PC to each viewer. There is no TURN relay, so a viewer whose network blocks
+// direct connections can't watch unless the host forwards a fixed UDP port.
+//
+// Anyone can host: no token. A room belongs to whoever opens it first (an
+// "owner" secret the host app makes and keeps); only that owner can take it
+// over again, e.g. after reconnecting.
 
 "use strict";
 
@@ -19,43 +22,18 @@ const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
 
 const PORT = parseInt(process.env.PORT || "8080", 10);
-const HOST_TOKEN = process.env.HOST_TOKEN || "";
-const TURN_SECRET = process.env.TURN_SECRET || "";
-const TURN_HOST = process.env.TURN_HOST || "";
-const TURN_PORT = parseInt(process.env.TURN_PORT || "3478", 10);
 const MAX_VIEWERS = parseInt(process.env.MAX_VIEWERS || "10", 10);
-const EXTRA_STUN = (process.env.EXTRA_STUN ?? "stun:stun.l.google.com:19302")
+const MAX_ROOMS = parseInt(process.env.MAX_ROOMS || "20", 10);
+const STUN_SERVERS = (process.env.STUN_SERVERS ?? "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478")
   .split(",").map((s) => s.trim()).filter(Boolean);
-const MAX_ROOMS = 20;
 const MAX_MSG_BYTES = 64 * 1024;
-
-if (HOST_TOKEN.length < 16) {
-  console.error("HOST_TOKEN must be set to a random string of at least 16 characters (see .env.example).");
-  process.exit(1);
-}
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 // ---------------------------------------------------------------- ICE servers
 
-function iceServers(who) {
-  const list = [];
-  const stun = [];
-  if (TURN_HOST) stun.push(`stun:${TURN_HOST}:${TURN_PORT}`);
-  stun.push(...EXTRA_STUN);
-  if (stun.length) list.push({ urls: stun });
-  if (TURN_HOST && TURN_SECRET) {
-    // coturn "use-auth-secret" (TURN REST API): username = expiry:label,
-    // credential = base64(HMAC-SHA1(secret, username)). Valid for 12 hours.
-    const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:${who}`;
-    const credential = crypto.createHmac("sha1", TURN_SECRET).update(username).digest("base64");
-    list.push({
-      urls: [`turn:${TURN_HOST}:${TURN_PORT}?transport=udp`, `turn:${TURN_HOST}:${TURN_PORT}?transport=tcp`],
-      username,
-      credential,
-    });
-  }
-  return list;
+function iceServers() {
+  return STUN_SERVERS.length ? [{ urls: STUN_SERVERS }] : [];
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -101,22 +79,26 @@ const server = http.createServer((req, res) => {
 
 // ---------------------------------------------------------------- Rooms
 
-/** room name -> { host, key, maxViewers, viewers: Map<id, ws> } */
+/** room name -> { host, owner, key, maxViewers, viewers: Map<id, ws> } */
 const rooms = new Map();
 let nextId = 1;
 
 function getRoom(name) {
   let r = rooms.get(name);
   if (!r) {
-    r = { host: null, key: null, maxViewers: MAX_VIEWERS, viewers: new Map() };
+    r = { host: null, owner: null, key: null, maxViewers: MAX_VIEWERS, viewers: new Map(), hostLeftAt: 0 };
     rooms.set(name, r);
   }
   return r;
 }
 
+// After its host disconnects, a room stays reserved for its owner this long,
+// so a host that drops and reconnects gets its room (and link) back.
+const OWNER_HOLD_MS = 10 * 60 * 1000;
+
 function dropRoomIfEmpty(name) {
   const r = rooms.get(name);
-  if (r && !r.host && r.viewers.size === 0) rooms.delete(name);
+  if (r && !r.host && r.viewers.size === 0 && Date.now() - r.hostLeftAt > OWNER_HOLD_MS) rooms.delete(name);
 }
 
 function send(ws, msg) {
@@ -167,11 +149,8 @@ function onViewerMessage(ws, msg) {
 
 function hello(ws, msg) {
   if (msg.t === "host") {
-    if (!safeEqual(msg.token, HOST_TOKEN)) {
-      send(ws, { t: "error", code: "auth", msg: "Wrong host token." });
-      return ws.close(4001, "auth");
-    }
-    if (!validRoom(msg.room) || typeof msg.key !== "string" || msg.key.length < 4 || msg.key.length > 64) {
+    if (!validRoom(msg.room) || typeof msg.key !== "string" || msg.key.length < 4 || msg.key.length > 64 ||
+        typeof msg.owner !== "string" || msg.owner.length < 16 || msg.owner.length > 64) {
       send(ws, { t: "error", code: "bad", msg: "Room name or password is invalid." });
       return ws.close(4000, "bad");
     }
@@ -179,9 +158,15 @@ function hello(ws, msg) {
       send(ws, { t: "error", code: "rooms", msg: "Too many rooms on this server." });
       return ws.close(4000, "rooms");
     }
+    const existing = rooms.get(msg.room);
+    if (existing && existing.owner !== null && !safeEqual(existing.owner, msg.owner)) {
+      send(ws, { t: "error", code: "taken", msg: "Room name taken. Pick another under Connection." });
+      return ws.close(4001, "taken");
+    }
     const room = getRoom(msg.room);
+    room.owner = msg.owner;
     if (room.host && room.host !== ws) {
-      send(room.host, { t: "error", code: "replaced", msg: "Another Afterlight Share took over this room." });
+      send(room.host, { t: "error", code: "replaced", msg: "Room opened again elsewhere." });
       room.host.close(4002, "replaced");
     }
     ws.role = "host";
@@ -190,7 +175,7 @@ function hello(ws, msg) {
     room.maxViewers = Math.max(1, Math.min(MAX_VIEWERS, parseInt(msg.maxViewers, 10) || MAX_VIEWERS));
     const keyChanged = room.key !== null && room.key !== msg.key;
     room.key = msg.key;
-    send(ws, { t: "ready", ice: iceServers("host") });
+    send(ws, { t: "ready", ice: iceServers() });
     log(`host online room=${msg.room} max=${room.maxViewers}`);
 
     // Re-check everybody against the (possibly new) password, then admit
@@ -225,7 +210,7 @@ function hello(ws, msg) {
     ws.key = msg.key.slice(0, 64);
     ws.name = cleanName(msg.name);
     ws.id = `v${nextId++}`;
-    send(ws, { t: "welcome", id: ws.id, ice: iceServers(ws.id) });
+    send(ws, { t: "welcome", id: ws.id, ice: iceServers() });
     const room = rooms.get(msg.room);
     if (room && room.host) {
       if (!safeEqual(ws.key, room.key)) {
@@ -269,6 +254,7 @@ wss.on("connection", (ws, req) => {
     if (!room) return;
     if (ws.role === "host" && room.host === ws) {
       room.host = null;
+      room.hostLeftAt = Date.now();
       log(`host offline room=${ws.room}`);
       for (const v of room.viewers.values()) {
         v.admitted = false;
@@ -293,6 +279,7 @@ setInterval(() => {
     ws.alive = false;
     ws.ping();
   }
+  for (const name of [...rooms.keys()]) dropRoomIfEmpty(name);
 }, 25_000);
 
-server.listen(PORT, () => log(`signaling server on :${PORT} (TURN ${TURN_HOST && TURN_SECRET ? "on" : "off"})`));
+server.listen(PORT, () => log(`signaling server on :${PORT}`));

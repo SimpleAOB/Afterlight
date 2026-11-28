@@ -1,6 +1,0 @@
-# SITE_ADDRESS is your domain (Caddy gets an HTTPS certificate for it
-# automatically) or ":80" to serve plain HTTP on the droplet's IP.
-{$SITE_ADDRESS} {
-	encode gzip
-	reverse_proxy signal:8080
-}
