@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ScreenShare</title>
+  <title>Afterlight Share</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header>
     <div class="title">
-      <h1>ScreenShare</h1>
+      <h1>Afterlight Share</h1>
       <span id="pill" class="pill">OFFLINE</span>
       <span id="uptime" class="muted"></span>
     </div>
@@ -21,15 +21,15 @@
   <section>
     <h2>Share link</h2>
     <div class="row">
-      <input id="link" readonly placeholder="Set the server under Connection first">
+      <input id="link" readonly placeholder="Set a server under Connection">
       <button id="copy">Copy</button>
     </div>
-    <p class="hint">Anyone with this link can watch. <a href="#" id="newPass">Make a new link</a> to lock out everyone who has the old one.</p>
+    <p class="hint"><a href="#" id="newPass">Make a new link</a></p>
   </section>
 
   <section>
     <h2>Viewers <span id="viewerCount" class="muted"></span></h2>
-    <div id="viewers" class="viewers"><p class="muted empty">Nobody is watching yet.</p></div>
+    <div id="viewers" class="viewers"><p class="muted empty">No viewers</p></div>
   </section>
 
   <section>
@@ -50,19 +50,18 @@
     </label>
     <label class="field">Encoder
       <select id="quality">
-        <option value="0">Fastest (lowest delay)</option>
+        <option value="0">Fastest</option>
         <option value="50">Balanced</option>
         <option value="100">Best quality</option>
       </select>
     </label>
     <label class="field">Keyframes
       <select id="keyframe">
-        <option value="0">Auto (when a viewer needs one)</option>
+        <option value="0">Auto</option>
         <option value="1">Every 1 s</option>
         <option value="2">Every 2 s</option>
         <option value="4">Every 4 s</option>
       </select>
-      <span class="hint">Auto keeps quality highest. Set an interval if viewers see smearing after packet loss.</span>
     </label>
     <label class="field">Monitor
       <select id="monitor"></select>
@@ -84,7 +83,7 @@
       <input id="server" placeholder="https://live.example.com" spellcheck="false">
     </label>
     <label class="field">Host token
-      <input id="token" type="password" placeholder="HOST_TOKEN from the server's .env" spellcheck="false">
+      <input id="token" type="password" placeholder="HOST_TOKEN" spellcheck="false">
     </label>
     <label class="field">Room name
       <input id="room" maxlength="40" spellcheck="false">
@@ -94,7 +93,7 @@
     </label>
     <label class="field">UDP port
       <input id="udpPort" type="number" min="0" max="65535">
-      <span class="hint">0 picks a free port. If a viewer can't connect, set a fixed port and forward it (UDP) on your router.</span>
+      <span class="hint">0 = any free port</span>
     </label>
     <p id="netInfo" class="hint"></p>
   </details>

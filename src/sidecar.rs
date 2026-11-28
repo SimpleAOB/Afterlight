@@ -1,5 +1,5 @@
 //! Info about each clip (game, length, resolution...), kept in ONE file,
-//! %LOCALAPPDATA%\ScreenClipsRecorder\clips.json, instead of a .json next to
+//! %LOCALAPPDATA%\Afterlight\clips.json, instead of a .json next to
 //! every clip, so the clips folder holds only videos. The recorder writes an
 //! entry when it saves a clip; the Clip History window reads, renames and
 //! removes entries. Entries are keyed by the clip's file name.
@@ -52,8 +52,7 @@ pub struct Store {
 }
 
 pub fn store_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("ScreenClipsRecorder").join("clips.json")
+    crate::brand::app_data_dir().join("clips.json")
 }
 
 /// The old per-clip info file (Clip_....json next to Clip_....mp4).

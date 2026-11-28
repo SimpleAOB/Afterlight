@@ -1,4 +1,4 @@
-//! Tiny append-only file logger: %LOCALAPPDATA%\ScreenShare\log.txt
+//! Tiny append-only file logger: %LOCALAPPDATA%\AfterlightShare\log.txt
 //! (the temp folder elsewhere). Release builds have no console.
 
 use std::fs::{File, OpenOptions};
@@ -9,14 +9,48 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
+fn local_app_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
 /// Everything this app stores lives here, separate from the recorder's
-/// folder, so deleting the screen share leaves nothing of the recorder behind.
+/// folder, so deleting Afterlight Share leaves nothing of the recorder behind.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("ScreenShare")
+    local_app_data().join("AfterlightShare")
+}
+
+/// One-time move from the old "ScreenShare" names: the settings/log folder and
+/// Tauri's WebView folder (named after the app identifier). Renamed, never
+/// deleted; if the settings folder can't be renamed, settings.json is copied.
+fn migrate() -> Vec<String> {
+    let base = local_app_data();
+    let mut notes = Vec::new();
+    for (old, new) in [("ScreenShare", "AfterlightShare"), ("com.screenclipsrecorder.screenshare", "com.afterlight.share")] {
+        let (old, new) = (base.join(old), base.join(new));
+        if !old.is_dir() || new.exists() {
+            continue;
+        }
+        notes.push(match std::fs::rename(&old, &new) {
+            Ok(()) => format!("Moved {} to {}", old.display(), new.display()),
+            Err(e) if old.join("settings.json").is_file() => {
+                let copied = std::fs::create_dir_all(&new).and_then(|_| std::fs::copy(old.join("settings.json"), new.join("settings.json")));
+                format!("Couldn't move {} ({e}); copied settings.json: {}", old.display(), copied.is_ok())
+            }
+            Err(e) => format!("Couldn't move {} to {}: {e}", old.display(), new.display()),
+        });
+    }
+    notes
 }
 
 pub fn init() {
+    let moved = migrate();
+    init_file();
+    for note in moved {
+        write(&note);
+    }
+}
+
+fn init_file() {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("log.txt");

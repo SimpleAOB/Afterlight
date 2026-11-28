@@ -1,4 +1,4 @@
-//! The ScreenShare window (Tauri) and tray icon.
+//! The Afterlight Share window (Tauri) and tray icon.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -64,7 +64,7 @@ fn set_tray_live(app: &AppHandle, live: bool) {
         if let Ok(img) = Image::from_bytes(if live { TRAY_LIVE } else { TRAY_IDLE }) {
             let _ = tray.set_icon(Some(img));
         }
-        let _ = tray.set_tooltip(Some(if live { "ScreenShare: LIVE" } else { "ScreenShare" }));
+        let _ = tray.set_tooltip(Some(if live { "Afterlight Share: LIVE" } else { "Afterlight Share" }));
     }
     let item = st.toggle_item.lock().unwrap().clone();
     if let Some(item) = item {
@@ -230,12 +230,12 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let toggle = MenuItem::with_id(app, "toggle", "Go live", true, None::<&str>)?;
-            let open = MenuItem::with_id(app, "open", "Open ScreenShare", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open Afterlight Share", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &toggle, &quit])?;
             let tray = TrayIconBuilder::with_id("main")
                 .icon(Image::from_bytes(TRAY_IDLE)?)
-                .tooltip("ScreenShare")
+                .tooltip("Afterlight Share")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
@@ -276,6 +276,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![get_state, save_settings, go_live, stop_live, kick, new_password])
         .run(tauri::generate_context!());
     if let Err(e) = result {
-        crate::log!("ScreenShare window failed: {e}");
+        crate::log!("Afterlight Share window failed: {e}");
     }
 }

@@ -1,6 +1,6 @@
 //! Settings the user can change in the Settings window: volumes, loudness
 //! target, the save hotkey and start with Windows. Stored in
-//! %LOCALAPPDATA%\ScreenClipsRecorder\settings.json. The Settings window
+//! %LOCALAPPDATA%\Afterlight\settings.json. The Settings window
 //! (history process) writes the file and pokes the tray app, which reloads it
 //! live: no restart needed.
 
@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::WM_APP;
 
 /// Posted to the tray window when settings.json changed.
 pub const WM_RELOAD_SETTINGS: u32 = WM_APP + 3;
-pub const TRAY_CLASS: windows::core::PCWSTR = w!("ScreenClipsRecorderWnd");
+pub const TRAY_CLASS: windows::core::PCWSTR = w!("AfterlightWnd");
 
 /// Win32 MOD_* flags.
 pub const MOD_ALT: u32 = 1;

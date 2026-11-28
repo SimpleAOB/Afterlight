@@ -1,11 +1,11 @@
-name: screenshare-server image
+name: afterlight-server image
 
 on:
   push:
     branches: [main, master]
     paths:
       - "screenshare/server/**"
-      - ".github/workflows/screenshare-server.yml"
+      - ".github/workflows/afterlight-server.yml"
   workflow_dispatch:
 
 permissions:
@@ -20,7 +20,7 @@ jobs:
 
       - name: Image name
         id: name
-        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/screenshare-signal" >> "$GITHUB_OUTPUT"
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/afterlight-signal" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
 

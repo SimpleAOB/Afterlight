@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the ScreenShare window may call",
+  "description": "What the Afterlight Share window may call",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

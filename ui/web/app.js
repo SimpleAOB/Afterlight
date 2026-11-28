@@ -1,4 +1,4 @@
-// Clip History + Settings: the web UI of Screen Clips Recorder.
+// Clip History + Settings: the web UI of Afterlight.
 // Talks to the Rust side (ui/src/*.rs) through Tauri's invoke(). When opened
 // in a plain browser (no Tauri), mock.js stands in with sample clips.
 'use strict';
@@ -224,10 +224,10 @@ function renderStatus() {
   const total = state.lib.clips.reduce((s, c) => s + c.size, 0);
   $('#statusbar').innerHTML = `
     <span class="rec${r.running ? '' : ' off'}"><i></i>${r.running ? 'Replay buffer on' : 'Recorder not running'}</span>
-    <span>Press <kbd>${esc(r.hotkey || 'F7')}</kbd> to save the last ${r.clipSeconds || 30} s</span>
+    <span><kbd>${esc(r.hotkey || 'F7')}</kbd> saves the last ${r.clipSeconds || 30} s</span>
     <span class="grow"></span>
     <span>${state.lib.clips.length} clips · ${fmtSize(total)}</span>
-    <button class="btn ghost" id="open-folder" style="height:26px;padding:0 8px;font-size:12.5px">${ICON.folder}Open clips folder</button>`;
+    <button class="btn ghost" id="open-folder" style="height:26px;padding:0 8px;font-size:12.5px">${ICON.folder}Open folder</button>`;
 }
 
 // ---------------------------------------------------------------- navigation
@@ -313,7 +313,7 @@ function clipMenuItems(c) {
     { label: 'Crop…', icon: ICON.crop, run: () => openCrop(c.stem) },
     { label: 'Rename…', icon: ICON.rename, key: 'F2', run: () => renameClip(c.stem) },
     '-',
-    { label: 'Copy file', icon: ICON.copy, key: 'Ctrl+C', run: () => run(invoke('copy_file', { path: c.path }), 'Copied. Paste it into Discord or a folder.') },
+    { label: 'Copy file', icon: ICON.copy, key: 'Ctrl+C', run: () => run(invoke('copy_file', { path: c.path }), 'Copied') },
     { label: 'Copy path', icon: ICON.link, run: () => run(invoke('copy_text', { text: c.path }), 'Path copied') },
     { label: 'Show in folder', icon: ICON.folder, run: () => invoke('show_in_folder', { path: c.path }) },
     { label: 'Open in default player', icon: ICON.ext, run: () => invoke('open_external', { path: c.path }) },
@@ -338,9 +338,9 @@ document.addEventListener('contextmenu', e => {
     const g = gameOf(raw);
     showMenu(e.clientX, e.clientY, g.name, [
       { label: 'Rename game…', icon: ICON.rename, run: () => renameGame(raw) },
-      { label: 'Choose poster image…', icon: ICON.image, run: () => run(invoke('pick_poster', { game: raw })).then(p => p && loadLibrary()) },
+      { label: 'Choose poster…', icon: ICON.image, run: () => run(invoke('pick_poster', { game: raw })).then(p => p && loadLibrary()) },
       { label: 'Find poster online', icon: ICON.download, run: () => findPoster(raw) },
-      ...(g.posterIsUser ? [{ label: 'Use the default poster', icon: ICON.reset, run: () => run(invoke('clear_poster', { game: raw })).then(loadLibrary) }] : []),
+      ...(g.posterIsUser ? [{ label: 'Reset poster', icon: ICON.reset, run: () => run(invoke('clear_poster', { game: raw })).then(loadLibrary) }] : []),
     ]);
   }
 });
@@ -349,7 +349,7 @@ async function findPoster(raw) {
   try {
     const p = await invoke('fetch_poster', { game: raw, force: true });
     if (p) { toast('Poster downloaded'); loadLibrary(); }
-    else toast(`SteamGridDB has no poster for ${gameName(raw)}`, true);
+    else toast(`No poster found for ${gameName(raw)}`, true);
   } catch (e) {
     toast(String(e), true);
   }
@@ -399,8 +399,8 @@ $('#rename-form').addEventListener('submit', async e => {
 function renameClip(stem) {
   const c = clipBy(stem);
   askName('Rename clip', 'File name', c.stem, '.mp4', async name => {
-    if (!name) throw new Error('Type a name.');
-    if (/[<>:"/\\|?*\x00-\x1f]/.test(name)) throw new Error('A file name can’t contain < > : " / \\ | ? *');
+    if (!name) throw new Error('Enter a name');
+    if (/[<>:"/\\|?*\x00-\x1f]/.test(name)) throw new Error('Can’t contain < > : " / \\ | ? *');
     if (name === c.stem) return;
     const r = await invoke('rename_clip', { path: c.path, name });
     if (state.selected === stem) state.selected = r.stem;
@@ -409,7 +409,7 @@ function renameClip(stem) {
   });
 }
 function renameGame(raw) {
-  askName('Rename game', 'Name shown for these clips', gameName(raw), '', async name => {
+  askName('Rename game', 'Name', gameName(raw), '', async name => {
     await invoke('rename_game', { raw, name });
     await loadLibrary();
   });
@@ -420,7 +420,7 @@ let confirmOk = null;
 function deleteClip(stem) {
   const c = clipBy(stem);
   $('#confirm-title').textContent = 'Delete this clip?';
-  $('#confirm-text').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} (${fmtSize(c.size)}) goes to the Recycle Bin, so you can still get it back.`;
+  $('#confirm-text').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} (${fmtSize(c.size)})`;
   confirmOk = async () => {
     const idx = state.visible.findIndex(x => x.stem === stem);
     await run(invoke('delete_clip', { path: c.path }), 'Moved to the Recycle Bin');
@@ -502,7 +502,7 @@ $('#player .dialog-actions').addEventListener('click', e => {
   if (!c) return;
   ({
     crop: () => { const t = pv.currentTime; closeDialog('player'); openCrop(c.stem, t); },
-    copy: () => run(invoke('copy_file', { path: c.path }), 'Copied. Paste it into Discord or a folder.'),
+    copy: () => run(invoke('copy_file', { path: c.path }), 'Copied'),
     folder: () => invoke('show_in_folder', { path: c.path }),
     delete: () => deleteClip(c.stem),
   })[b.dataset.act]();
@@ -770,8 +770,8 @@ async function openSettings() {
   $('#s-auto').checked = s.autostart;
   $('#s-sgdb').value = s.steamgriddb_key || '';
   syncSettingsLabels();
-  $('#settings-foot').className = 'settings-foot';
-  $('#settings-foot').textContent = s.recorder_running ? 'Changes are saved and picked up by the recorder right away.' : 'The recorder isn’t running. Changes apply when it starts.';
+  $('#settings-foot').className = 'settings-foot' + (s.recorder_running ? '' : ' warn');
+  $('#settings-foot').textContent = s.recorder_running ? '' : 'Recorder isn’t running';
   openDialog('settings');
 }
 const nearest = (arr, v) => arr.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
@@ -785,7 +785,7 @@ function syncSettingsLabels() {
   $('#s-mic-v').classList.toggle('boost', mic > 100);
   $('#s-len-v').textContent = lenLabel(len);
   const mb = settings?.buffer_mb_per_sec ? Math.round(len * settings.buffer_mb_per_sec) : null;
-  $('#s-len-hint').textContent = mb ? `Uses about ${mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB'} of RAM at your screen size` : 'How much is kept and saved';
+  $('#s-len-hint').textContent = mb ? `About ${mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB'} of RAM` : '';
 }
 for (const id of ['#s-sys', '#s-mic', '#s-len']) {
   $(id).addEventListener('input', e => { paintRange(e.target); syncSettingsLabels(); queueSave(); });
@@ -796,7 +796,7 @@ $('#s-sgdb').addEventListener('input', queueSave);
 $('#s-auto').addEventListener('change', async e => {
   try {
     await invoke('set_autostart', { on: e.target.checked });
-    footNote(e.target.checked ? 'Starts with Windows.' : 'Won’t start with Windows.');
+    footNote(e.target.checked ? 'Starts with Windows' : 'Won’t start with Windows');
   } catch (err) {
     e.target.checked = !e.target.checked;
     toast(`Couldn't change start with Windows: ${err}`, true);
@@ -813,7 +813,7 @@ async function saveSettings() {
   settings.steamgriddb_key = $('#s-sgdb').value.trim();
   try {
     const r = await invoke('save_settings', { settings });
-    footNote(r.notified ? 'Saved. The recorder picked up the change.' : 'Saved. The recorder isn’t running, so it uses these next time it starts.', !r.notified);
+    footNote(r.notified ? 'Saved' : 'Saved. Recorder isn’t running', !r.notified);
     state.lib.recorder = { ...state.lib.recorder, hotkey: hotkeyLabel(settings.hotkey), clipSeconds: settings.clip_seconds };
     renderStatus();
   } catch (e) {
@@ -925,7 +925,7 @@ document.addEventListener('keydown', e => {
     if (e.key === 'F2') { e.preventDefault(); renameClip(c.stem); }
     else if (e.key === 'Delete') deleteClip(c.stem);
     else if (e.key === 'Enter') { e.preventDefault(); openPlayer(c.stem); }
-    else if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) run(invoke('copy_file', { path: c.path }), 'Copied. Paste it into Discord or a folder.');
+    else if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) run(invoke('copy_file', { path: c.path }), 'Copied');
   }
 });
 

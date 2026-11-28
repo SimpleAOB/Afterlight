@@ -57,7 +57,7 @@ function connect() {
       case "offline":
         closePeer();
         setLive(false);
-        showOverlay("The stream is offline. It will start here as soon as it goes live.", false);
+        showOverlay("Offline", false);
         break;
       case "live":
         hideOverlay();
@@ -70,12 +70,12 @@ function connect() {
       case "kicked":
         stopped = true;
         closePeer();
-        showOverlay("The streamer removed you from this stream.", false);
+        showOverlay("Removed by the streamer", false);
         break;
       case "error":
         stopped = msg.code === "key" || msg.code === "bad" || msg.code === "full";
         closePeer();
-        showOverlay(msg.msg || "Something went wrong.", false);
+        showOverlay(msg.msg || "Something went wrong", false);
         break;
     }
   };
@@ -83,7 +83,7 @@ function connect() {
     closePeer();
     setLive(false);
     if (!stopped) {
-      showOverlay("Lost connection to the server. Reconnecting…", false);
+      showOverlay("Reconnecting…", false);
       setTimeout(connect, 2000);
     }
   };
@@ -152,7 +152,7 @@ async function startPeer() {
       setLive(true);
     } else if (s === "failed" || s === "disconnected") {
       setLive(false);
-      setStatus(s === "failed" ? "Connection failed. Retrying…" : "Connection interrupted…");
+      setStatus(s === "failed" ? "Retrying…" : "Connection interrupted…");
       clearTimeout(retryTimer);
       retryTimer = setTimeout(() => { if (pc === peer && !stopped) startPeer(); }, s === "failed" ? 1000 : 5000);
     }
@@ -254,5 +254,5 @@ document.addEventListener("keydown", (e) => {
 });
 
 if (!room || !key) {
-  showOverlay("This link is missing the room or password. Ask the streamer for the full link.", false);
+  showOverlay("Incomplete link", false);
 }

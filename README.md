@@ -1,8 +1,8 @@
-# Screen Clips Recorder
+# Afterlight
 
 An always-on instant replay recorder for Windows 11, built to stay out of your games' way.
 It sits in the tray. Press **F7** and the last 30 seconds are saved to
-`%USERPROFILE%\Videos\ScreenClips` as an MP4 with video and one audio track: your system sound and mic mixed together. Set
+`%USERPROFILE%\Videos\Afterlight` as an MP4 with video and one audio track: your system sound and mic mixed together. Set
 `SEPARATE_AUDIO_TRACKS` in `config.rs` to also get them as separate tracks.
 
 ## Why it's light
@@ -34,9 +34,9 @@ it is instant and lossless; the start snaps to a keyframe (every 1 s).
 **Rename** (F2) renames the file itself. The clip keeps its game and recording date, and
 the card shows the new name.
 
-The window is its own program, `ScreenClipsUI.exe` (Tauri: Rust plus a web UI in `ui/web`),
+The window is its own program, `AfterlightUI.exe` (Tauri: Rust plus a web UI in `ui/web`),
 so the recorder costs nothing extra while it is closed. Build it with
-`cargo build --release -p screen-clips-ui`; it lands next to `ScreenClipsRecorder.exe`.
+`cargo build --release -p afterlight-ui`; it lands next to `Afterlight.exe`.
 
 **Smaller clips:** after each save the recorder re-encodes the clip to AV1 on the GPU's own
 encoder (RTX 40 series), at background priority, and keeps the original only if that fails.
@@ -44,7 +44,7 @@ About half the size. Turn it off under Settings > Shrink saved clips.
 
 **Game tags:** when you press F7 the recorder notes which app is in front (it only asks
 Windows for the foreground window's process, nothing is injected) and stores
-the game name, length and resolution in `%LOCALAPPDATA%\ScreenClipsRecorder\clips.json`
+the game name, length and resolution in `%LOCALAPPDATA%\Afterlight\clips.json`
 (one file for all clips; older `.json` files next to clips are moved into it).
 Clips saved before this show up as "Untagged". Right-click a game tile to rename it.
 
@@ -53,7 +53,22 @@ For other games, add a free [SteamGridDB](https://www.steamgriddb.com/profile/pr
 API key under Settings and each poster is downloaded once and cached. Or right-click a
 tile and choose your own image.
 
-Cached thumbnails, posters and window settings live in `%LOCALAPPDATA%\ScreenClipsRecorder`.
+Cached thumbnails, posters and window settings live in `%LOCALAPPDATA%\Afterlight`.
+
+## Coming from Screen Clips Recorder
+
+Afterlight used to be called Screen Clips Recorder. The first time `Afterlight.exe` (or the
+Clip History window) starts, it renames the old folders so nothing is lost:
+
+| Old | New |
+| --- | --- |
+| `%LOCALAPPDATA%\ScreenClipsRecorder` | `%LOCALAPPDATA%\Afterlight` (settings, clips.json, thumbnails, log) |
+| `%USERPROFILE%\Videos\ScreenClips` | `%USERPROFILE%\Videos\Afterlight` |
+| Start with Windows entry `ScreenClipsRecorder` | `Afterlight`, pointing at `Afterlight.exe` |
+
+Exit the old `ScreenClipsRecorder.exe` from the tray first, so none of its files are in use.
+If a folder can't be renamed it is left where it is: app data is copied instead, and the clips
+folder keeps being used from its old place until a later start can move it.
 
 ## Settings
 
@@ -71,7 +86,7 @@ Tray menu > **Settings…** (or Settings in Clip History):
 - **Save clip hotkey** (F7 by default). Click it and press the new key or combination.
 - **Start with Windows** (adds the app to your sign-in startup list).
 
-They are saved in `%LOCALAPPDATA%\ScreenClipsRecorder\settings.json` and the running tray app
+They are saved in `%LOCALAPPDATA%\Afterlight\settings.json` and the running tray app
 picks them up right away.
 
 ## Build
@@ -80,16 +95,16 @@ Requires Rust (MSVC toolchain) on Windows 10 1903+ / Windows 11.
 
 ```
 cargo build --release
-target\release\ScreenClipsRecorder.exe
+target\release\Afterlight.exe
 ```
 
 Self-test without the hotkey (records 35 s, saves one clip, writes stats to the log, exits):
 
 ```
-target\release\ScreenClipsRecorder.exe --test-clip 35
+target\release\Afterlight.exe --test-clip 35
 ```
 
-Log: `%LOCALAPPDATA%\ScreenClipsRecorder\log.txt`
+Log: `%LOCALAPPDATA%\Afterlight\log.txt`
 
 ## Other settings
 
@@ -107,10 +122,10 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | `replay.rs` | The 30 s ring buffer of compressed packets |
 | `clip_writer.rs` | Remuxes a buffer snapshot to MP4 |
 | `game_tag.rs` | Finds the foreground game when a clip is saved |
-| `sidecar.rs` | The JSON info file saved next to each clip |
 | `ui/` | The Clip History and Settings window (Tauri web UI): game picker, clip grid, player, crop |
 | `shrink.rs` | Background AV1 re-encode of saved clips (NVENC) |
 | `sidecar.rs` | clips.json: game, length and resolution of each clip |
 | `user_settings.rs` | Volumes, loudness target, hotkey, start with Windows |
 | `loudness.rs` | LUFS measurement, normalization and peak limiter for saved clips |
+| `brand.rs` | App name, data and clips folders, the one-time move from the old names |
 | `main.rs` | Tray icon, hotkey, startup |

@@ -73,9 +73,7 @@ function renderBitrate() {
   const [lo, hi] = recommended(s.height, s.fps);
   const viewers = Math.max(1, s.max_viewers);
   const upload = (s.bitrate_kbps / 1000) * viewers;
-  $("bitrateHint").textContent =
-    `Good range for this resolution and frame rate: ${lo}–${hi} Mbps. ` +
-    `${viewers} viewers need about ${Math.ceil(upload * 1.1)} Mbps of upload.`;
+  $("bitrateHint").textContent = `Suggested ${lo}–${hi} Mbps · ${Math.ceil(upload * 1.1)} Mbps upload`;
 }
 
 function renderLive() {
@@ -116,7 +114,7 @@ function renderLive() {
   $("viewerCount").textContent = live ? `${viewers.filter((v) => v.state === "watching").length} of ${settings.max_viewers}` : "";
   const box = $("viewers");
   if (!viewers.length) {
-    box.innerHTML = `<p class="muted empty">${live ? "Nobody is watching yet." : "Go live to let people watch."}</p>`;
+    box.innerHTML = `<p class="muted empty">No viewers</p>`;
   } else {
     box.innerHTML = "";
     for (const v of viewers) {
@@ -143,7 +141,7 @@ function renderLive() {
     }
   }
   $("netInfo").textContent = st
-    ? `UDP port ${st.udp_port}` + (st.public_addr ? `, public address ${st.public_addr}` : ", public address not known yet")
+    ? `UDP port ${st.udp_port}` + (st.public_addr ? `, public address ${st.public_addr}` : ", public address unknown")
     : "";
 }
 

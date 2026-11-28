@@ -1,4 +1,4 @@
-//! ScreenShare: live, peer-to-peer screen sharing to browser viewers.
+//! Afterlight Share: live, peer-to-peer screen sharing to browser viewers.
 //!
 //! A separate program from the clip recorder; it shares no code or files
 //! with it, so the whole `screenshare/` folder can be deleted cleanly.

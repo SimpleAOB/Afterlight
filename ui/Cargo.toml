@@ -1,11 +1,11 @@
 [package]
-name = "screen-clips-ui"
+name = "afterlight-ui"
 version = "0.1.0"
 edition = "2021"
-description = "Clip History and Settings windows for Screen Clips Recorder (Tauri, web UI)"
+description = "Clip History and Settings windows for Afterlight (Tauri, web UI)"
 
 [[bin]]
-name = "ScreenClipsUI"
+name = "AfterlightUI"
 path = "src/main.rs"
 
 [features]

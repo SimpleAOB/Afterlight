@@ -47,10 +47,10 @@ fn clip_path(p: &str) -> Res<PathBuf> {
     let ok = path.parent().is_some_and(|d| d.eq(&dir) || std::fs::canonicalize(d).ok() == std::fs::canonicalize(&dir).ok())
         && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
     if !ok {
-        return Err("That file isn't in the clips folder.".into());
+        return Err("Not in the clips folder".into());
     }
     if !path.exists() {
-        return Err("The clip is gone (moved or deleted?).".into());
+        return Err("Clip not found".into());
     }
     Ok(path)
 }
@@ -171,7 +171,7 @@ pub struct Cropped {
 pub async fn crop_clip(path: String, start: f64, end: f64) -> Res<Cropped> {
     let src = clip_path(&path)?;
     if !(end - start >= 0.3) || start < 0.0 {
-        return Err("Pick a longer part of the clip.".into());
+        return Err("Selection too short".into());
     }
     let dst = library::crop_path(&src);
     let tmp = dst.with_extension("crop-tmp.mp4");
@@ -210,14 +210,14 @@ pub async fn rename_clip(path: String, name: String) -> Res<Renamed> {
     let src = clip_path(&path)?;
     let name = name.trim().trim_end_matches(".mp4").trim().to_string();
     if name.is_empty() || name.chars().any(|c| "<>:\"/\\|?*".contains(c) || (c as u32) < 32) || name.ends_with('.') {
-        return Err("That isn't a valid file name.".into());
+        return Err("Invalid file name".into());
     }
     let dst = src.with_file_name(format!("{name}.mp4"));
     if dst == src {
         return Ok(Renamed { stem: name, path: dst });
     }
     if dst.exists() && !dst.to_string_lossy().eq_ignore_ascii_case(&src.to_string_lossy()) {
-        return Err("A clip with that name already exists.".into());
+        return Err("Name already taken".into());
     }
     let old_stem = stem_of(&src);
     let meta = sidecar::read(&src);
@@ -318,7 +318,7 @@ pub fn clear_poster(game: String) {
 pub async fn fetch_poster(game: String) -> Res<Option<PathBuf>> {
     let mut hs = HistorySettings::load();
     if hs.steamgriddb_key.trim().is_empty() {
-        return Err("Add a SteamGridDB key in Settings first.".into());
+        return Err("Add a SteamGridDB key in Settings".into());
     }
     let clips = library::scan(&paths::clips_dir(), &hs);
     let appid = clips.iter().find(|c| c.game_raw == game).and_then(|c| c.steam_appid);

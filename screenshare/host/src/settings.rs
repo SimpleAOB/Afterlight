@@ -1,4 +1,4 @@
-//! Screen share settings, saved as JSON in %LOCALAPPDATA%\ScreenShare\settings.json.
+//! Afterlight Share settings, saved as JSON in %LOCALAPPDATA%\AfterlightShare\settings.json.
 
 use serde::{Deserialize, Serialize};
 

@@ -5,16 +5,14 @@ use std::path::PathBuf;
 use windows::core::HSTRING;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
 
-/// %LOCALAPPDATA%\ScreenClipsRecorder (settings.json, history.json, thumbs\, posters\, log.txt)
+/// %LOCALAPPDATA%\Afterlight (settings.json, history.json, thumbs\, posters\, log.txt)
 pub fn app_data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("ScreenClipsRecorder")
+    crate::brand::app_data_dir()
 }
 
-/// %USERPROFILE%\Videos\ScreenClips
+/// %USERPROFILE%\Videos\Afterlight
 pub fn clips_dir() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("Videos").join("ScreenClips")
+    crate::brand::clips_dir()
 }
 
 pub fn thumbs_dir() -> PathBuf {
@@ -28,7 +26,7 @@ pub fn thumb_path(stem: &str) -> PathBuf {
 
 /// The recorder exe sits next to this one (both build into target\release).
 pub fn recorder_exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_default().with_file_name("ScreenClipsRecorder.exe")
+    std::env::current_exe().unwrap_or_default().with_file_name("Afterlight.exe")
 }
 
 pub fn steam_dir() -> Option<PathBuf> {

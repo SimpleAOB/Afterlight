@@ -1,11 +1,14 @@
 [package]
-name = "screenshare"
+name = "afterlight-share"
 version = "0.1.0"
 edition = "2021"
-description = "Live P2P screen share for Screen Clips Recorder (WebRTC, separate from the recorder)"
+description = "Live P2P screen share for Afterlight (WebRTC, separate from the recorder)"
+
+# Its own workspace: not part of the recorder's (repository root) build.
+[workspace]
 
 [[bin]]
-name = "ScreenShare"
+name = "AfterlightShare"
 path = "src/main.rs"
 
 [features]

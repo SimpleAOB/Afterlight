@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "ScreenShare",
+  "productName": "Afterlight Share",
   "version": "0.1.0",
-  "identifier": "com.screenclipsrecorder.screenshare",
+  "identifier": "com.afterlight.share",
   "build": {
     "frontendDist": "web"
   },
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "ScreenShare",
+        "title": "Afterlight Share",
         "width": 480,
         "height": 760,
         "minWidth": 400,

@@ -1,5 +1,5 @@
 //! Tiny append-only file logger. The app has no console in release builds,
-//! so everything worth knowing goes to %LOCALAPPDATA%\ScreenClipsRecorder\log.txt.
+//! so everything worth knowing goes to %LOCALAPPDATA%\Afterlight\log.txt.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -9,10 +9,7 @@ use std::sync::{Mutex, OnceLock};
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
 pub fn app_data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("ScreenClipsRecorder")
+    crate::brand::app_data_dir()
 }
 
 pub fn init() {

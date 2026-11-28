@@ -118,13 +118,13 @@ impl UserSettings {
 
 /// Is the tray app running?
 pub fn recorder_running() -> bool {
-    unsafe { FindWindowW(w!("ScreenClipsRecorderWnd"), None).is_ok_and(|h| !h.0.is_null()) }
+    unsafe { FindWindowW(w!("AfterlightWnd"), None).is_ok_and(|h| !h.0.is_null()) }
 }
 
 /// Tell the running tray app to reload settings.json. Returns false if it isn't running.
 pub fn notify_recorder() -> bool {
     unsafe {
-        match FindWindowW(w!("ScreenClipsRecorderWnd"), None) {
+        match FindWindowW(w!("AfterlightWnd"), None) {
             Ok(h) if !h.0.is_null() => PostMessageW(Some(h), WM_RELOAD_SETTINGS, WPARAM(0), LPARAM(0)).is_ok(),
             _ => false,
         }
@@ -143,7 +143,7 @@ pub fn buffer_mb_per_sec() -> f64 {
 // ---- start with Windows (HKCU\...\Run), same value the recorder uses ----
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "ScreenClipsRecorder";
+const RUN_VALUE: &str = crate::brand::RUN_VALUE;
 
 pub fn autostart_enabled() -> bool {
     unsafe {

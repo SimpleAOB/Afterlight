@@ -56,9 +56,9 @@ pub struct Live {
 
 impl Live {
     pub fn start(s: &Settings, controls: Arc<Controls>) -> Result<Live, String> {
-        let url = s.ws_url().ok_or("Set the server address in Settings first.")?;
+        let url = s.ws_url().ok_or("Set a server under Connection")?;
         if s.host_token.trim().is_empty() {
-            return Err("Set the host token in Settings first (HOST_TOKEN from the server's .env).".into());
+            return Err("Set a host token under Connection".into());
         }
         let socket = UdpSocket::bind(("0.0.0.0", s.udp_port)).map_err(|e| format!("Can't open UDP port {}: {e}", s.udp_port))?;
         let port = socket.local_addr().map(|a| a.port()).unwrap_or(0);

@@ -1,4 +1,4 @@
-# ScreenShare (live P2P screen sharing)
+# Afterlight Share (live P2P screen sharing)
 
 Live screen sharing from your PC to up to 10–20 friends, who watch in their
 browser. It is completely separate from the clip recorder: its own program,
@@ -7,13 +7,13 @@ deleting this `screenshare` folder removes the feature entirely.
 
 ```
 screenshare/
-  host/     ScreenShare.exe: captures a monitor, encodes with NVENC, sends to viewers
+  host/     AfterlightShare.exe: captures a monitor, encodes with NVENC, sends to viewers
   server/   Small Docker site for a droplet: viewer page + WebRTC handshake + TURN relay
 ```
 
 ## How it works
 
-- **ScreenShare.exe** captures the monitor with Windows.Graphics.Capture (the same
+- **AfterlightShare.exe** captures the monitor with Windows.Graphics.Capture (the same
   non-injecting API the recorder uses, safe with anti-cheat), scales it on the GPU
   to the resolution you pick, and encodes it once with NVENC (H.264, low-latency,
   no B-frames). System audio is captured with WASAPI loopback and encoded to Opus.
@@ -37,13 +37,13 @@ curl -fsSL https://get.docker.com | sh
 Copy the `server` folder to the droplet (from your PC, in PowerShell):
 
 ```powershell
-scp -r C:\Users\SimpleAOB\Coding\ScreenClipsRecorder\screenshare\server root@YOUR_DROPLET_IP:~/screenshare
+scp -r C:\Users\SimpleAOB\Coding\ScreenClipsRecorder\screenshare\server root@YOUR_DROPLET_IP:~/afterlight
 ```
 
 Then on the droplet:
 
 ```bash
-cd ~/screenshare
+cd ~/afterlight
 cp .env.example .env
 openssl rand -hex 24   # run twice: one for HOST_TOKEN, one for TURN_SECRET
 nano .env              # fill in PUBLIC_IP, TURN_HOST, HOST_TOKEN, TURN_SECRET (and SITE_ADDRESS)
@@ -68,18 +68,18 @@ Check it: `https://live.yourdomain.com/healthz` (or `http://IP/healthz`) should 
 
 ## 1b. Or deploy from GitHub to a Docker Swarm panel
 
-`.github/workflows/screenshare-server.yml` (at the repository root) builds
+`.github/workflows/afterlight-server.yml` (at the repository root) builds
 `screenshare/server` and pushes it to GitHub Container Registry whenever a push to
 `main` changes that folder (or when you run it by hand from the Actions tab):
 
 ```
-ghcr.io/simpleaob/screenshare-signal:latest     newest build from main
-ghcr.io/simpleaob/screenshare-signal:sha-1a2b3c4  one per commit, for rollbacks
+ghcr.io/simpleaob/afterlight-signal:latest      newest build from main
+ghcr.io/simpleaob/afterlight-signal:sha-1a2b3c4  one per commit, for rollbacks
 ```
 
 The image is amd64 + arm64 and needs no setup beyond pushing: the workflow logs in
 with the repository's built-in `GITHUB_TOKEN`. New ghcr packages start **private**:
-either make it public (GitHub > your profile > Packages > screenshare-signal >
+either make it public (GitHub > your profile > Packages > afterlight-signal >
 Package settings > Change visibility), or give the Swarm panel a registry login for
 `ghcr.io` with a personal access token that has `read:packages`.
 
@@ -94,12 +94,12 @@ Then deploy `server/stack.yml` in the panel and set `HOST_TOKEN`, `TURN_SECRET`,
 
 Caddy is not part of the stack; the panel's proxy does HTTPS.
 
-## 2. Build ScreenShare.exe
+## 2. Build AfterlightShare.exe
 
 ```powershell
 cd C:\Users\SimpleAOB\Coding\ScreenClipsRecorder\screenshare\host
 cargo build --release
-target\release\ScreenShare.exe
+target\release\AfterlightShare.exe
 ```
 
 No extra tools are needed beyond the Rust MSVC toolchain you already use for the
@@ -108,7 +108,7 @@ the Opus encoder is pure Rust.
 
 ## 3. Go live
 
-1. Open ScreenShare. Under **Connection**, enter the server (`https://live.yourdomain.com`
+1. Open Afterlight Share. Under **Connection**, enter the server (`https://live.yourdomain.com`
    or `http://IP`) and the **host token** (`HOST_TOKEN` from `.env`).
 2. Pick quality, then **Go live**.
 3. **Copy** the share link and send it to your friends. The password is part of the
@@ -144,13 +144,16 @@ and **F** for fullscreen.
   Connection (e.g. 50000) and forward that UDP port to your PC on your router.
 - **Force the relay** to test it: add `?relay` before the `#` in the link,
   e.g. `https://live.example.com/watch/live?relay#password`.
-- **Logs**: `%LOCALAPPDATA%\ScreenShare\log.txt`. Droplet: `docker compose logs -f`.
+- **Logs**: `%LOCALAPPDATA%\AfterlightShare\log.txt`. Droplet: `docker compose logs -f`.
 - Chrome and Edge give the lowest delay. Firefox works but buffers a little more.
 
 ## Removing it
 
 1. Delete the `screenshare` folder.
-2. Delete `%LOCALAPPDATA%\ScreenShare` (settings and log).
+2. Delete `%LOCALAPPDATA%\AfterlightShare` (settings and log).
+
+Coming from the old ScreenShare build: the first start of AfterlightShare.exe renames
+`%LOCALAPPDATA%\ScreenShare` to `%LOCALAPPDATA%\AfterlightShare`, so settings carry over.
 3. On the droplet: `docker compose down -v` (or destroy the droplet).
 
 The recorder is unaffected by all three.

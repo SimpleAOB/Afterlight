@@ -1,10 +1,11 @@
-//! Screen Clips Recorder: an always-on instant replay recorder for Windows.
+//! Afterlight: an always-on instant replay recorder for Windows.
 //! Lives in the tray. F7 saves the last 30 seconds to
-//! %USERPROFILE%\Videos\ScreenClips as an MP4 (video + system audio + mic).
+//! %USERPROFILE%\Videos\Afterlight as an MP4 (video + system audio + mic).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[macro_use]
 mod log;
+mod brand;
 mod audio;
 mod mixer;
 mod capture;
@@ -154,10 +155,10 @@ fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg:
     info.name
 }
 
-/// Opens the Clip History window (ScreenClipsUI.exe, the Tauri web UI in ui/)
+/// Opens the Clip History window (AfterlightUI.exe, the Tauri web UI in ui/)
 /// as its own process, so the recorder pays nothing for it while it is closed.
 fn open_history(settings: bool) {
-    let ui = std::env::current_exe().unwrap_or_default().with_file_name("ScreenClipsUI.exe");
+    let ui = std::env::current_exe().unwrap_or_default().with_file_name("AfterlightUI.exe");
     let mut cmd = std::process::Command::new(&ui);
     if settings {
         cmd.arg("--settings");
@@ -168,7 +169,7 @@ fn open_history(settings: bool) {
             notify(
                 HWND(h.get() as *mut _),
                 "Clip History not found",
-                "Build it with: cargo build --release -p screen-clips-ui",
+                "Build it with: cargo build --release -p afterlight-ui",
                 true,
             );
         }
@@ -251,7 +252,7 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
     nid.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
-    copy_wide(&mut nid.szTip, &format!("Screen Clips Recorder ({} saves last {} s)", hotkey_label(), user_settings::clip_seconds()));
+    copy_wide(&mut nid.szTip, &format!("Afterlight ({} saves last {} s)", hotkey_label(), user_settings::clip_seconds()));
     nid
 }
 
@@ -399,19 +400,27 @@ fn self_test(secs: u64) -> i32 {
 
 fn error_box(text: &str) {
     unsafe {
-        MessageBoxW(None, &HSTRING::from(text), w!("Screen Clips Recorder"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(text), w!("Afterlight"), MB_OK | MB_ICONERROR);
     }
 }
 
 fn main() -> Result<()> {
+    // Before anything creates the new folders: move the old "Screen Clips Recorder" ones.
+    let moved = brand::migrate();
     log::init();
+    for note in moved {
+        log!("{note}");
+    }
+    if let Some(note) = brand::migrate_autostart(&std::env::current_exe().unwrap_or_default()) {
+        log!("{note}");
+    }
     user_settings::apply(user_settings::UserSettings::load());
-    // Old shortcuts that start "ScreenClipsRecorder.exe --history" open the new window.
+    // Shortcuts that start "Afterlight.exe --history" open the new window.
     if std::env::args().any(|a| a == "--history") {
         open_history(std::env::args().any(|a| a == "--settings"));
         return Ok(());
     }
-    log!("Screen Clips Recorder {} starting", env!("CARGO_PKG_VERSION"));
+    log!("Afterlight {} starting", env!("CARGO_PKG_VERSION"));
     // Clip info now lives in one clips.json in AppData: tidy up older .json files in the clips folder.
     std::thread::spawn(|| {
         let n = sidecar::migrate(&clip_writer::clips_dir());
@@ -421,9 +430,9 @@ fn main() -> Result<()> {
     });
     unsafe {
         // One instance only.
-        let _mutex = CreateMutexW(None, true, w!("Local\\ScreenClipsRecorder.SingleInstance"))?;
+        let _mutex = CreateMutexW(None, true, w!("Local\\Afterlight.SingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            error_box("Screen Clips Recorder is already running (look for it in the tray).");
+            error_box("Afterlight is already running (look for it in the tray).");
             return Ok(());
         }
 
@@ -464,7 +473,7 @@ fn main() -> Result<()> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class,
-            w!("Screen Clips Recorder"),
+            w!("Afterlight"),
             WINDOW_STYLE::default(),
             0, 0, 0, 0,
             None,
@@ -477,7 +486,7 @@ fn main() -> Result<()> {
 
         if !register_hotkey(hwnd, user_settings::current().hotkey) {
             log!("Hotkey {} is taken by another app", hotkey_label());
-            notify(hwnd, "Hotkey unavailable", &format!("{} is used by another app. Use the tray menu to save clips, or pick another key in Settings.", hotkey_label()), true);
+            notify(hwnd, "Hotkey unavailable", &format!("{} is used by another app.", hotkey_label()), true);
         } else {
             let status = recorder().lock().unwrap().as_ref().map(|r| r.status.clone()).unwrap_or_default();
             notify(hwnd, "Replay buffer on", &format!("Press {} to save the last {} s.\n{status}", hotkey_label(), user_settings::clip_seconds()), false);

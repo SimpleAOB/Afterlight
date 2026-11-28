@@ -1,18 +1,18 @@
 [package]
-name = "screen-clips-recorder"
+name = "afterlight"
 version = "0.1.0"
 edition = "2021"
 description = "Low-overhead instant replay recorder for Windows (WGC capture + NVENC via Media Foundation)"
 
 [workspace]
-# ui/ is the Clip History + Settings window (Tauri, web UI): ScreenClipsUI.exe.
+# ui/ is the Clip History + Settings window (Tauri, web UI): AfterlightUI.exe.
 # `cargo build --release` builds both; the UI lands next to
-# ScreenClipsRecorder.exe in target\release.
+# Afterlight.exe in target\release.
 members = [".", "ui"]
 default-members = [".", "ui"]
 
 [[bin]]
-name = "ScreenClipsRecorder"
+name = "Afterlight"
 path = "src/main.rs"
 
 [dependencies]

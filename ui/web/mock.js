@@ -107,7 +107,7 @@
   const pad = n => String(n).padStart(2, '0');
   const keyOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 
-  const lib = { clips: [], games: [], clipsDir: 'C:\\Users\\You\\Videos\\ScreenClips', recorder: { running: true, hotkey: 'F7', clipSeconds: 30 }, sort: 'Date', desc: true };
+  const lib = { clips: [], games: [], clipsDir: 'C:\\Users\\You\\Videos\\Afterlight', recorder: { running: true, hotkey: 'F7', clipSeconds: 30 }, sort: 'Date', desc: true };
   const r = rng(42);
   let minutes = 7;
   const all = [];
@@ -127,7 +127,7 @@
     const duration = cropped ? 8 + Math.round(r() * 12) : 30;
     const uhd = gi !== 3;
     lib.clips.push({
-      path: `C:\\Users\\You\\Videos\\ScreenClips\\${stem}.mp4`,
+      path: `C:\\Users\\You\\Videos\\Afterlight\\${stem}.mp4`,
       file: `${stem}.mp4`, stem, key, renamed,
       game: g.raw || 'Untagged', gameRaw: g.raw,
       size: Math.round(duration * (uhd ? 7.4 : 3.3) * (n > 2 ? 0.45 : 1) * 1048576 * (0.85 + r() * 0.3)),

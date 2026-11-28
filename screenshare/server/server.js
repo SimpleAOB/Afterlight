@@ -1,9 +1,9 @@
-// Screen Share signaling server.
+// Afterlight Share signaling server.
 //
 // Does three small jobs and nothing else:
 //   1. Serves the viewer web page (public/).
 //   2. Relays the WebRTC handshake (SDP offer/answer and ICE candidates)
-//      between ScreenShare.exe (the "host") and each browser ("viewer").
+//      between AfterlightShare.exe (the "host") and each browser ("viewer").
 //   3. Hands out short-lived TURN credentials for the coturn relay that runs
 //      next to it, for viewers whose network blocks a direct connection.
 //
@@ -181,7 +181,7 @@ function hello(ws, msg) {
     }
     const room = getRoom(msg.room);
     if (room.host && room.host !== ws) {
-      send(room.host, { t: "error", code: "replaced", msg: "Another ScreenShare took over this room." });
+      send(room.host, { t: "error", code: "replaced", msg: "Another Afterlight Share took over this room." });
       room.host.close(4002, "replaced");
     }
     ws.role = "host";

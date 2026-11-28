@@ -1,7 +1,7 @@
 //! Headless test mode for non-Windows machines: streams a pre-encoded H.264
 //! file plus a test tone through the same network code the real app uses.
 //!
-//!   ScreenShare --server http://127.0.0.1:8080 --token T --room test --key pass --h264 clip.h264 [--fps 30]
+//!   AfterlightShare --server http://127.0.0.1:8080 --token T --room test --key pass --h264 clip.h264 [--fps 30]
 //!
 //! The file must be Annex B with access unit delimiters
 //! (ffmpeg ... -c:v libx264 -x264-params aud=1 -bsf:v h264_mp4toannexb out.h264).

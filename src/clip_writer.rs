@@ -11,8 +11,7 @@ use crate::mf::{self, pack};
 use crate::replay::{AudioFormat, Packet, Snapshot, Track, VideoFormat};
 
 pub fn clips_dir() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("Videos").join("ScreenClips")
+    crate::brand::clips_dir()
 }
 
 pub fn new_clip_path() -> PathBuf {

@@ -1,7 +1,7 @@
-# Docker Swarm stack for the screen share signaling site.
-# Paste into your Swarm panel (or: docker stack deploy -c stack.yml screenshare)
+# Docker Swarm stack for the Afterlight Share signaling site.
+# Paste into your Swarm panel (or: docker stack deploy -c stack.yml afterlight)
 # and set these environment variables in the panel:
-#   HOST_TOKEN   random string, also entered in ScreenShare.exe (openssl rand -hex 24)
+#   HOST_TOKEN   random string, also entered in AfterlightShare.exe (openssl rand -hex 24)
 #   TURN_SECRET  another random string
 #   TURN_HOST    the public domain or IP viewers use to reach this server
 #   PUBLIC_IP    the node's public IPv4 address
@@ -11,7 +11,7 @@ version: "3.8"
 
 services:
   signal:
-    image: ghcr.io/simpleaob/screenshare-signal:latest
+    image: ghcr.io/simpleaob/afterlight-signal:latest
     environment:
       HOST_TOKEN: ${HOST_TOKEN}
       TURN_SECRET: ${TURN_SECRET}

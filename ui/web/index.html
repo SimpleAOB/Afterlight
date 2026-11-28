@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Clip History</title>
+<title>Afterlight</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -128,8 +128,6 @@
       <div class="field"><span>Start</span><b id="c-start">0:00.00</b></div>
       <div class="field"><span>End</span><b id="c-end">0:00.00</b></div>
       <div class="field"><span>Length</span><b id="c-len">0:00</b></div>
-      <span class="grow"></span>
-      <span class="hint">Start snaps to a keyframe, so the cut is instant and lossless.</span>
     </div>
     <div class="dialog-actions">
       <button class="btn ghost" data-close>Cancel</button>
@@ -172,10 +170,7 @@
 <div class="overlay" id="settings" hidden>
   <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
     <div class="dialog-head">
-      <div>
-        <div class="dialog-title" id="settings-title">Settings</div>
-        <div class="dialog-sub" id="settings-sub">Changes apply right away.</div>
-      </div>
+      <div class="dialog-title" id="settings-title">Settings</div>
       <button class="icon-btn" data-close aria-label="Close">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
@@ -184,50 +179,50 @@
       <section class="group">
         <h2>Audio</h2>
         <div class="row">
-          <div class="label"><b>System audio</b><span>Game and desktop sound</span></div>
+          <div class="label"><b>System audio</b></div>
           <div class="slider-wrap">
             <input type="range" id="s-sys" min="0" max="400" step="5" aria-label="System audio volume">
             <output id="s-sys-v">100%</output>
           </div>
         </div>
         <div class="row">
-          <div class="label"><b>Microphone</b><span>Over 100% boosts a quiet mic</span></div>
+          <div class="label"><b>Microphone</b></div>
           <div class="slider-wrap">
             <input type="range" id="s-mic" min="0" max="400" step="5" aria-label="Microphone volume">
             <output id="s-mic-v">100%</output>
           </div>
         </div>
         <div class="row">
-          <div class="label"><b>Make saved clips the same loudness</b><span>Normalizes each clip to −14 LUFS with a peak limiter</span></div>
+          <div class="label"><b>Normalize loudness</b><span>−14 LUFS</span></div>
           <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
         </div>
       </section>
       <section class="group">
         <h2>Recording</h2>
         <div class="row">
-          <div class="label"><b>Clip length</b><span id="s-len-hint">How much is kept and saved</span></div>
+          <div class="label"><b>Clip length</b><span id="s-len-hint"></span></div>
           <div class="slider-wrap">
             <input type="range" id="s-len" min="0" max="9" step="1" aria-label="Clip length">
             <output id="s-len-v">30 s</output>
           </div>
         </div>
         <div class="row">
-          <div class="label"><b>Shrink saved clips</b><span>Re-encodes each clip to AV1 on your GPU in the background, about half the size. The original goes to the Recycle Bin.</span></div>
+          <div class="label"><b>Shrink clips with AV1</b></div>
           <label class="switch"><input type="checkbox" id="s-shrink"><span></span></label>
         </div>
         <div class="row">
-          <div class="label"><b>Save clip hotkey</b><span>Click, then press a key or combination</span></div>
+          <div class="label"><b>Save clip hotkey</b></div>
           <button class="keycap" id="s-hotkey">F7</button>
         </div>
         <div class="row">
-          <div class="label"><b>Start with Windows</b><span>Opens in the tray when you sign in</span></div>
+          <div class="label"><b>Start with Windows</b></div>
           <label class="switch"><input type="checkbox" id="s-auto"><span></span></label>
         </div>
       </section>
       <section class="group">
         <h2>Posters</h2>
         <div class="row stack">
-          <div class="label"><b>SteamGridDB API key</b><span>Optional. Downloads posters for games that are not from Steam. Get a free key at steamgriddb.com.</span></div>
+          <div class="label"><b>SteamGridDB API key</b><span>For non-Steam games</span></div>
           <input class="text" id="s-sgdb" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="off">
         </div>
       </section>

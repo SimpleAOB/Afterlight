@@ -1,12 +1,12 @@
-//! Clip History and Settings for Screen Clips Recorder, with a web UI (Tauri).
+//! Clip History and Settings for Afterlight, with a web UI (Tauri).
 //!
-//! A separate exe (ScreenClipsUI.exe) next to ScreenClipsRecorder.exe. The
+//! A separate exe (AfterlightUI.exe) next to Afterlight.exe. The
 //! recorder opens it from the tray; it reads the same clips folder and
 //! settings files, so the recorder itself is unchanged and pays nothing while
 //! this window is closed.
 //!
-//!   ScreenClipsUI.exe             Clip History
-//!   ScreenClipsUI.exe --settings  Clip History with Settings open
+//!   AfterlightUI.exe             Clip History
+//!   AfterlightUI.exe --settings  Clip History with Settings open
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
@@ -19,6 +19,9 @@ mod shell;
 // Shared with the recorder: one clips.json store in AppData instead of a .json per clip.
 #[path = "../../src/sidecar.rs"]
 mod sidecar;
+// App name, folders, and the move from the old "Screen Clips Recorder" names.
+#[path = "../../src/brand.rs"]
+mod brand;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -31,6 +34,13 @@ fn wants_settings(args: &[String]) -> bool {
 }
 
 fn main() {
+    // Before Tauri creates its WebView folder: move the old folders if the recorder hasn't yet.
+    for note in brand::migrate() {
+        paths::log(&note);
+    }
+    if let Some(note) = brand::migrate_autostart(&paths::recorder_exe()) {
+        paths::log(&note);
+    }
     let args: Vec<String> = std::env::args().collect();
     let session = commands::Session::default();
     *session.initial_view.lock().unwrap() = if wants_settings(&args) { "settings" } else { "history" }.into();
