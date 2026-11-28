@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterlight</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <nav class="rail" aria-label="Pages">
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2.2"/><circle cx="12" cy="12" r="2.6" class="fill dot"/></svg></div>
+    <button class="rail-btn on" data-page="clips" aria-label="Clips">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.2v5.6l4.8-2.8z" class="fill"/></svg>
+      <span>Clips</span>
+    </button>
+    <button class="rail-btn" data-page="share" aria-label="Share">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2"/><path d="M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></svg>
+      <span>Share</span><i class="live-dot" id="rail-live" hidden></i>
+    </button>
+    <span class="grow"></span>
+    <button class="rail-btn" data-page="settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+
+  <!-- Clips -->
+  <section class="page" id="page-clips">
+    <header class="topbar">
+      <div class="crumbs">
+        <button class="icon-btn" id="back" aria-label="Back to games" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
+        <h1 id="title">Clip History</h1>
+        <span class="sub" id="subtitle"></span>
+      </div>
+      <div class="tools" id="tools">
+        <div class="search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input id="search" type="search" placeholder="Search clips" aria-label="Search clips" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="sort" id="sortbox" hidden>
+          <div class="seg" role="group" aria-label="Sort by">
+            <button data-sort="Date" class="on">Date</button>
+            <button data-sort="Game">Game</button>
+            <button data-sort="Length">Length</button>
+            <button data-sort="Size">Size</button>
+          </div>
+          <button class="icon-btn" id="dir" aria-label="Sort direction" title="Newest first">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <section id="games-view" class="view">
+        <div class="games" id="games"></div>
+      </section>
+      <section id="clips-view" class="view" hidden>
+        <div class="clips" id="clips"></div>
+        <div class="empty" id="clips-empty" hidden>No clips match.</div>
+      </section>
+    </main>
+
+    <footer class="statusbar" id="statusbar"></footer>
+  </section>
+
+  <!-- Share -->
+  <section class="page" id="page-share" hidden>
+    <header class="topbar">
+      <div class="crumbs">
+        <h1>Share</h1>
+        <span class="pill" id="sh-pill">Offline</span>
+        <span class="sub" id="sh-uptime"></span>
+      </div>
+      <div class="tools">
+        <button class="btn primary golive" id="sh-go">Go live</button>
+      </div>
+    </header>
+    <main class="scroll">
+      <div class="sheet">
+        <div class="banner" id="sh-banner" hidden></div>
+        <div class="cols">
+          <div class="col">
+            <section class="card">
+              <h2>Link</h2>
+              <div class="linkrow">
+                <input class="text mono" id="sh-link" readonly>
+                <button class="btn" id="sh-copy">Copy</button>
+              </div>
+              <button class="linkbtn" id="sh-newlink">New link</button>
+            </section>
+            <section class="card">
+              <h2>Viewers <span class="count" id="sh-count"></span></h2>
+              <div class="viewers" id="sh-viewers"></div>
+            </section>
+            <section class="card">
+              <h2>Connection</h2>
+              <div class="row">
+                <div class="label"><b>Server</b></div>
+                <input class="text grow2" id="sh-server" placeholder="https://afterlight.simpleaob.com" spellcheck="false" autocomplete="off">
+              </div>
+              <div class="row">
+                <div class="label"><b>Room</b></div>
+                <input class="text grow2" id="sh-room" maxlength="40" spellcheck="false" autocomplete="off">
+              </div>
+              <div class="row">
+                <div class="label"><b>Most viewers</b></div>
+                <input class="text num" id="sh-max" type="number" min="1" max="20">
+              </div>
+              <div class="row">
+                <div class="label"><b>UDP port</b><span>0 = any</span></div>
+                <input class="text num" id="sh-port" type="number" min="0" max="65535">
+              </div>
+              <p class="note" id="sh-net"></p>
+            </section>
+          </div>
+          <div class="col">
+            <section class="card">
+              <h2>Stream</h2>
+              <p class="note enc" id="sh-enc" hidden></p>
+              <div class="row">
+                <div class="label"><b>Monitor</b></div>
+                <select class="select" id="sh-monitor"></select>
+              </div>
+              <div class="row">
+                <div class="label"><b>Resolution</b></div>
+                <select class="select" id="sh-height"></select>
+              </div>
+              <div class="row">
+                <div class="label"><b>Frame rate</b></div>
+                <div class="seg" id="sh-fps"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
+              </div>
+              <div class="row">
+                <div class="label"><b>Bitrate</b><span id="sh-rate-hint"></span></div>
+                <div class="slider-wrap">
+                  <input type="range" id="sh-rate" min="1000" max="30000" step="500" aria-label="Bitrate">
+                  <output id="sh-rate-v">8 Mbps</output>
+                </div>
+              </div>
+              <div class="row">
+                <div class="label"><b>Encoder</b></div>
+                <select class="select" id="sh-quality">
+                  <option value="0">Fastest</option>
+                  <option value="50">Balanced</option>
+                  <option value="100">Best quality</option>
+                </select>
+              </div>
+              <div class="row">
+                <div class="label"><b>Keyframes</b></div>
+                <select class="select" id="sh-key">
+                  <option value="0">Auto</option>
+                  <option value="1">Every 1 s</option>
+                  <option value="2">Every 2 s</option>
+                  <option value="4">Every 4 s</option>
+                </select>
+              </div>
+              <div class="row">
+                <div class="label"><b>System audio</b></div>
+                <select class="select short" id="sh-akbps">
+                  <option value="64">64 kbps</option>
+                  <option value="96">96 kbps</option>
+                  <option value="128">128 kbps</option>
+                  <option value="192">192 kbps</option>
+                </select>
+                <label class="switch"><input type="checkbox" id="sh-audio"><span></span></label>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- Settings -->
+  <section class="page" id="page-settings" hidden>
+    <header class="topbar">
+      <div class="crumbs"><h1>Settings</h1></div>
+      <div class="tools"><span class="saved" id="settings-note"></span></div>
+    </header>
+    <main class="scroll">
+      <div class="sheet narrow">
+        <section class="card">
+          <h2>Recording</h2>
+          <div class="row">
+            <div class="label"><b>Clip length</b><span id="s-len-hint"></span></div>
+            <div class="slider-wrap">
+              <input type="range" id="s-len" min="0" max="9" step="1" aria-label="Clip length">
+              <output id="s-len-v">30 s</output>
+            </div>
+          </div>
+          <div class="row">
+            <div class="label"><b>Save clip hotkey</b></div>
+            <button class="keycap" id="s-hotkey">F7</button>
+          </div>
+          <div class="row">
+            <div class="label"><b>Shrink clips with AV1</b></div>
+            <label class="switch"><input type="checkbox" id="s-shrink"><span></span></label>
+          </div>
+        </section>
+        <section class="card">
+          <h2>Audio</h2>
+          <div class="row">
+            <div class="label"><b>System audio</b></div>
+            <div class="slider-wrap">
+              <input type="range" id="s-sys" min="0" max="400" step="5" aria-label="System audio volume">
+              <output id="s-sys-v">100%</output>
+            </div>
+          </div>
+          <div class="row">
+            <div class="label"><b>Microphone</b></div>
+            <div class="slider-wrap">
+              <input type="range" id="s-mic" min="0" max="400" step="5" aria-label="Microphone volume">
+              <output id="s-mic-v">100%</output>
+            </div>
+          </div>
+          <div class="row">
+            <div class="label"><b>Normalize loudness</b><span>&minus;14 LUFS</span></div>
+            <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
+          </div>
+        </section>
+        <section class="card">
+          <h2>Posters</h2>
+          <div class="row">
+            <div class="label"><b>SteamGridDB key</b><span>For non-Steam games</span></div>
+            <input class="text grow2" id="s-sgdb" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="off">
+          </div>
+        </section>
+        <section class="card">
+          <h2>General</h2>
+          <div class="row">
+            <div class="label"><b>Start with Windows</b></div>
+            <label class="switch"><input type="checkbox" id="s-auto"><span></span></label>
+          </div>
+        </section>
+      </div>
+    </main>
+  </section>
+</div>
+
+<!-- Right-click menu -->
+<div class="menu" id="menu" role="menu" hidden></div>
+
+<!-- Player -->
+<div class="overlay" id="player" hidden>
+  <div class="dialog player-dialog" role="dialog" aria-modal="true" aria-labelledby="player-title">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title" id="player-title"></div>
+        <div class="dialog-sub" id="player-sub"></div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="stage">
+      <video id="player-video" preload="metadata"></video>
+      <button class="nav prev" id="player-prev" aria-label="Previous clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <button class="nav next" id="player-next" aria-label="Next clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+    </div>
+    <div class="transport" id="player-transport">
+      <button class="icon-btn play" id="pp" aria-label="Play or pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M8 5v14M16 5v14"/></svg>
+      </button>
+      <span class="time" id="t-cur">0:00</span>
+      <div class="scrub" id="scrub"><div class="scrub-fill" id="scrub-fill"></div><div class="scrub-knob" id="scrub-knob"></div></div>
+      <span class="time" id="t-dur">0:00</span>
+      <div class="vol">
+        <button class="icon-btn" id="mute" aria-label="Mute">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" class="fill"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" class="waves"/></svg>
+        </button>
+        <input type="range" id="volume" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn" data-act="crop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg>Crop</button>
+      <button class="btn" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Copy file</button>
+      <button class="btn" data-act="folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Show in folder</button>
+      <span class="grow"></span>
+      <button class="btn danger" data-act="delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Crop -->
+<div class="overlay" id="crop" hidden>
+  <div class="dialog crop-dialog" role="dialog" aria-modal="true" aria-labelledby="crop-title">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title" id="crop-title">Crop clip</div>
+        <div class="dialog-sub" id="crop-sub"></div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="stage"><video id="crop-video" preload="auto"></video></div>
+    <div class="timeline" id="timeline">
+      <div class="strip" id="strip"></div>
+      <div class="keys" id="keys"></div>
+      <div class="dim left" id="dim-l"></div>
+      <div class="dim right" id="dim-r"></div>
+      <div class="range" id="range"></div>
+      <button class="handle start" id="h-start" aria-label="Start of crop"><span></span></button>
+      <button class="handle end" id="h-end" aria-label="End of crop"><span></span></button>
+      <div class="playhead" id="playhead"></div>
+    </div>
+    <div class="crop-info">
+      <button class="icon-btn play" id="crop-pp" aria-label="Play selection">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M8 5v14M16 5v14"/></svg>
+      </button>
+      <div class="field"><span>Start</span><b id="c-start">0:00.00</b></div>
+      <div class="field"><span>End</span><b id="c-end">0:00.00</b></div>
+      <div class="field"><span>Length</span><b id="c-len">0:00</b></div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn ghost" data-close>Cancel</button>
+      <span class="grow"></span>
+      <button class="btn primary" id="crop-save">Save as new clip</button>
+    </div>
+  </div>
+</div>
+
+<!-- Rename -->
+<div class="overlay" id="rename" hidden>
+  <form class="dialog small" role="dialog" aria-modal="true" aria-labelledby="rename-title" id="rename-form">
+    <div class="dialog-head"><div class="dialog-title" id="rename-title">Rename</div></div>
+    <label class="text-field"><span id="rename-label">Name</span>
+      <div class="input-wrap"><input id="rename-input" type="text" spellcheck="false" autocomplete="off"><span class="suffix" id="rename-suffix">.mp4</span></div>
+    </label>
+    <div class="form-error" id="rename-error"></div>
+    <div class="dialog-actions">
+      <button class="btn ghost" type="button" data-close>Cancel</button>
+      <span class="grow"></span>
+      <button class="btn primary" type="submit">Rename</button>
+    </div>
+  </form>
+</div>
+
+<!-- Delete confirm -->
+<div class="overlay" id="confirm" hidden>
+  <div class="dialog small" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="dialog-head"><div class="dialog-title" id="confirm-title">Delete clip?</div></div>
+    <p class="dialog-text" id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button class="btn ghost" data-close>Cancel</button>
+      <span class="grow"></span>
+      <button class="btn danger solid" id="confirm-ok">Move to Recycle Bin</button>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="mock.js"></script>
+<script src="app.js"></script>
+<script src="share.js"></script>
+</body>
+</html>

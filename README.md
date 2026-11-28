@@ -1,7 +1,7 @@
 # Afterlight
 
-An always-on instant replay recorder for Windows 11, built to stay out of your games' way.
-It sits in the tray. Press **F7** and the last 30 seconds are saved to
+An always-on instant replay recorder and live screen share for Windows 11, built to stay
+out of your games' way. It sits in the tray. Press **F7** and the last 30 seconds are saved to
 `%USERPROFILE%\Videos\Afterlight` as an MP4 with video and one audio track: your system sound and mic mixed together. Set
 `SEPARATE_AUDIO_TRACKS` in `config.rs` to also get them as separate tracks.
 
@@ -34,9 +34,29 @@ it is instant and lossless; the start snaps to a keyframe (every 1 s).
 **Rename** (F2) renames the file itself. The clip keeps its game and recording date, and
 the card shows the new name.
 
-The window is its own program, `AfterlightUI.exe` (Tauri: Rust plus a web UI in `ui/web`),
-so the recorder costs nothing extra while it is closed. Build it with
-`cargo build --release -p afterlight-ui`; it lands next to `Afterlight.exe`.
+## One app, two processes
+
+Everything is one `Afterlight.exe`:
+
+- **The tray app** (started normally): the replay buffer, the hotkey and the screen share.
+  Its menu has Save, Go live / Stop sharing, Copy share link, Open Afterlight, Clips folder,
+  Settings and Exit. The icon turns red while you're live.
+- **The window** (`Afterlight.exe --window`, opened from the tray, or by starting
+  Afterlight again while it runs): a left rail with **Clips**, **Share** and **Settings**
+  (Ctrl+1/2/3). It's Tauri (Rust plus the web UI in `web/`), runs as its own process and
+  exits when closed, so it costs nothing while you play and can't stop a recording.
+
+The window drives the share in the tray process over a local named pipe (`src/ipc.rs`).
+
+## Share
+
+Live P2P screen sharing to up to 20 friends, who watch in their browser. Go live from the
+Share page or the tray menu; copy the link from either. It captures the chosen monitor with
+the same non-injecting capture, encodes once with NVENC (H.264) plus Opus audio, and sends
+it to each viewer over a direct WebRTC connection. The relay in `screenshare/server` only
+does the handshake and serves the viewer page (see `screenshare/README.md` to deploy it).
+Settings live in `%LOCALAPPDATA%\Afterlight\share.json` (copied once from the old
+`AfterlightShare` folder, so existing links keep working).
 
 **Smaller clips:** after each save the recorder re-encodes the clip to AV1 on the GPU's own
 encoder (RTX 40 series), at background priority, and keeps the original only if that fails.
@@ -122,10 +142,13 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | `replay.rs` | The 30 s ring buffer of compressed packets |
 | `clip_writer.rs` | Remuxes a buffer snapshot to MP4 |
 | `game_tag.rs` | Finds the foreground game when a clip is saved |
-| `ui/` | The Clip History and Settings window (Tauri web UI): game picker, clip grid, player, crop |
+| `ui/` | The window's Rust side (Tauri commands): library, posters, crop, settings |
+| `share/` | Screen share: capture/encode (`win/`), WebRTC and signaling (`live/`) |
+| `ipc.rs` | Named pipe between the window and the tray app |
+| `../web/` | The window's web UI: `app.js` (Clips, Settings), `share.js` (Share) |
 | `shrink.rs` | Background AV1 re-encode of saved clips (NVENC) |
 | `sidecar.rs` | clips.json: game, length and resolution of each clip |
 | `user_settings.rs` | Volumes, loudness target, hotkey, start with Windows |
 | `loudness.rs` | LUFS measurement, normalization and peak limiter for saved clips |
 | `brand.rs` | App name, data and clips folders, the one-time move from the old names |
-| `main.rs` | Tray icon, hotkey, startup |
+| `main.rs` | Tray icon and menu, hotkey, startup, `--window` |

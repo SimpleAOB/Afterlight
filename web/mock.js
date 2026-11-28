@@ -1,0 +1,235 @@
+// Sample data for previewing the UI in a normal browser (no Tauri, no clips).
+// Not used inside the app: app.js only calls this when window.__TAURI__ is missing.
+'use strict';
+(function () {
+  if (window.__TAURI__) return;
+
+  function rng(seed) {
+    let s = seed >>> 0 || 1;
+    return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+  }
+  const PALETTES = [
+    ['#1b2a4a', '#ff8a3d', '#ffd29a', '#0e1424'],
+    ['#14302b', '#5fe0b5', '#d8fff1', '#071512'],
+    ['#2a1633', '#ff5c8a', '#ffc2d6', '#12081a'],
+    ['#1f2b18', '#c4e65a', '#f1ffc2', '#0b1208'],
+    ['#2b1d12', '#ffb347', '#ffe8c2', '#140c06'],
+    ['#101c33', '#69a7ff', '#d6e7ff', '#060b16'],
+  ];
+
+  // A simple painted landscape: sky gradient, sun, layered ridges.
+  function scene(g, w, h, seed, pal) {
+    const r = rng(seed);
+    const sky = g.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, pal[3]);
+    sky.addColorStop(0.55, pal[0]);
+    sky.addColorStop(1, pal[1]);
+    g.fillStyle = sky;
+    g.fillRect(0, 0, w, h);
+    const sx = w * (0.25 + r() * 0.5), sy = h * (0.35 + r() * 0.2), sr = Math.min(w, h) * (0.08 + r() * 0.08);
+    const glow = g.createRadialGradient(sx, sy, 0, sx, sy, sr * 4);
+    glow.addColorStop(0, pal[2] + 'cc');
+    glow.addColorStop(1, pal[2] + '00');
+    g.fillStyle = glow;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = pal[2];
+    g.beginPath(); g.arc(sx, sy, sr, 0, Math.PI * 2); g.fill();
+    for (let layer = 0; layer < 4; layer++) {
+      const base = h * (0.55 + layer * 0.12);
+      g.fillStyle = `rgba(${8 + layer * 4},${10 + layer * 3},${16 + layer * 2},${0.45 + layer * 0.17})`;
+      g.beginPath();
+      g.moveTo(0, h);
+      let y = base;
+      for (let x = 0; x <= w; x += w / 14) {
+        y = base - r() * h * (0.18 - layer * 0.03);
+        g.lineTo(x, y);
+      }
+      g.lineTo(w, h);
+      g.fill();
+    }
+  }
+
+  function poster(name, seed, pal) {
+    const c = document.createElement('canvas');
+    c.width = 300; c.height = 450;
+    const g = c.getContext('2d');
+    scene(g, 300, 450, seed, pal);
+    const shade = g.createLinearGradient(0, 260, 0, 450);
+    shade.addColorStop(0, 'rgba(0,0,0,0)');
+    shade.addColorStop(1, 'rgba(0,0,0,.75)');
+    g.fillStyle = shade;
+    g.fillRect(0, 0, 300, 450);
+    g.fillStyle = '#fff';
+    g.textAlign = 'center';
+    g.font = '800 34px "Inter Display", Inter, sans-serif';
+    const words = name.toUpperCase().split(' ');
+    const lines = words.length > 2 ? [words.slice(0, 2).join(' '), words.slice(2).join(' ')] : words.length === 2 && name.length > 12 ? words : [name.toUpperCase()];
+    lines.forEach((l, i) => g.fillText(l, 150, 380 - (lines.length - 1 - i) * 38, 270));
+    return c.toDataURL('image/jpeg', 0.85);
+  }
+
+  function thumb(seed, pal, hud) {
+    const c = document.createElement('canvas');
+    c.width = 480; c.height = 270;
+    const g = c.getContext('2d');
+    scene(g, 480, 270, seed, pal);
+    if (hud) {
+      g.strokeStyle = 'rgba(255,255,255,.85)';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(232, 135); g.lineTo(226, 135); g.moveTo(248, 135); g.lineTo(254, 135);
+      g.moveTo(240, 127); g.lineTo(240, 121); g.moveTo(240, 143); g.lineTo(240, 149);
+      g.stroke();
+      g.fillStyle = 'rgba(0,0,0,.45)';
+      g.fillRect(16, 238, 120, 16);
+      g.fillStyle = '#7dff9b';
+      g.fillRect(18, 240, 30 + (seed % 86), 12);
+      g.fillStyle = 'rgba(255,255,255,.9)';
+      g.font = '700 18px Inter, sans-serif';
+      g.textAlign = 'right';
+      g.fillText(`${(seed % 25) + 5} / 30`, 462, 34);
+    }
+    return c.toDataURL('image/jpeg', 0.85);
+  }
+
+  const GAMES = [
+    { raw: 'Counter-Strike 2', count: 14, pal: 4, poster: true },
+    { raw: 'Apex Legends', count: 9, pal: 2, poster: true },
+    { raw: 'VALORANT', count: 7, pal: 0, poster: true },
+    { raw: 'Rocket League', count: 5, pal: 5, poster: true },
+    { raw: 'Deep Rock Galactic', count: 4, pal: 3, poster: true },
+    { raw: 'Elden Ring', count: 3, pal: 1, poster: true },
+    { raw: 'Hollow Drift', count: 2, pal: 1, poster: false },
+    { raw: '', count: 2, pal: 5, poster: false },
+  ];
+
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const keyOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+
+  const lib = { clips: [], games: [], clipsDir: 'C:\\Users\\You\\Videos\\Afterlight', recorder: { running: true, hotkey: 'F7', clipSeconds: 30 }, sort: 'Date', desc: true };
+  const r = rng(42);
+  let minutes = 7;
+  const all = [];
+  GAMES.forEach((g, gi) => {
+    for (let i = 0; i < g.count; i++) all.push(gi);
+  });
+  // Shuffle so games interleave in time.
+  for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
+  all.forEach((gi, n) => {
+    const g = GAMES[gi];
+    const d = new Date(now.getTime() - minutes * 60000);
+    minutes += Math.round(8 + r() * (n < 10 ? 40 : 600));
+    const key = keyOf(d);
+    const cropped = n === 3 || n === 11;
+    const renamed = n === 1;
+    const stem = renamed ? 'Ace on Mirage' : `Clip_${key}${cropped ? '_crop' : ''}`;
+    const duration = cropped ? 8 + Math.round(r() * 12) : 30;
+    const uhd = gi !== 3;
+    lib.clips.push({
+      path: `C:\\Users\\You\\Videos\\Afterlight\\${stem}.mp4`,
+      file: `${stem}.mp4`, stem, key, renamed,
+      game: g.raw || 'Untagged', gameRaw: g.raw,
+      size: Math.round(duration * (uhd ? 7.4 : 3.3) * (n > 2 ? 0.45 : 1) * 1048576 * (0.85 + r() * 0.3)),
+      duration, width: uhd ? 3840 : 1920, height: uhd ? 2160 : 1080, fps: 60,
+      croppedFrom: cropped ? 'Clip_x.mp4' : null,
+      av1: n > 2,
+      thumb: thumb(1000 + n * 7, PALETTES[(g.pal + n) % PALETTES.length], g.raw !== '' && gi !== 3 && gi !== 4),
+    });
+  });
+  GAMES.forEach(g => {
+    const clips = lib.clips.filter(c => c.gameRaw === g.raw);
+    lib.games.push({
+      raw: g.raw, name: g.raw || 'Untagged', count: clips.length,
+      latest: clips.map(c => c.key).sort().pop(),
+      poster: g.poster ? poster(g.raw, g.raw.length * 97 + 13, PALETTES[g.pal]) : null,
+      posterIsUser: false,
+    });
+  });
+  lib.games.sort((a, b) => (a.raw === '') - (b.raw === '') || b.latest.localeCompare(a.latest));
+
+  const settings = {
+    system_volume: 100, mic_volume: 160, normalize: true, target_lufs: -14,
+    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, autostart: true, steamgriddb_key: '',
+    recorder_running: true, buffer_mb_per_sec: 7.8,
+  };
+
+  const share = {
+    live: location.hash === '#live', t0: Date.now() - 754000,
+    settings: {
+      server: 'https://afterlight.simpleaob.com', owner: '', room: 'k3m9qz', password: 'k7Qm2xPa9fTe',
+      height: 1080, fps: 60, bitrate_kbps: 8000, quality: 0, keyframe_secs: 0, audio: true, audio_kbps: 128,
+      monitor: 0, max_viewers: 10, udp_port: 0,
+    },
+  };
+  function shareState() {
+    const f = share, s = f.settings;
+    return {
+      settings: { ...s }, live: f.live, available: true,
+      link: s.server ? `${s.server}/watch/${s.room}#${s.password}` : '',
+      status: f.live ? {
+        state: 'live', message: '', udp_port: 52811, public_addr: '203.0.113.24:52811',
+        viewers: [
+          { id: 'v1', name: 'Sam', state: 'watching', route: 'direct', kbps: 8120, rtt_ms: 24, loss_pct: 0 },
+          { id: 'v2', name: 'Alex', state: 'watching', route: 'direct', kbps: 7980, rtt_ms: 61, loss_pct: 1.2 },
+          { id: 'v3', name: 'Viewer', state: 'connecting', route: '', kbps: 0, rtt_ms: 0, loss_pct: 0 },
+        ],
+      } : null,
+      monitors: ['Display 1 (2560x1440), main', 'Display 2 (1920x1080)'],
+      resolutions: [0, 1440, 1080, 900, 720, 540],
+      encoder: f.live ? { width: 1920, height: 1080, fps: 60, dropped: 0, kbps: 8040 } : null,
+      error: null,
+      uptime_secs: f.live ? Math.floor((Date.now() - f.t0) / 1000) : 0,
+    };
+  }
+
+  window.MockApi = {
+    fileUrl: p => (p.startsWith('data:') ? p : ''),
+    async invoke(cmd, args) {
+      switch (cmd) {
+        case 'list_library': return JSON.parse(JSON.stringify(lib));
+        case 'get_settings': return { ...settings };
+        case 'save_settings': Object.assign(settings, args.settings); return { notified: true };
+        case 'keyframes': return [...Array(30)].map((_, i) => i);
+        case 'initial_view': return ['#settings', '#share', '#live'].includes(location.hash) ? (location.hash === '#settings' ? 'settings' : 'share') : 'clips';
+        case 'share_state': return shareState();
+        case 'share_save': share.settings = { ...args.settings }; return null;
+        case 'share_go_live': share.live = true; share.t0 = Date.now(); return null;
+        case 'share_stop': share.live = false; return null;
+        case 'share_new_password': return Math.random().toString(36).slice(2, 14);
+        default: return null;
+      }
+    },
+    filmstrip(c, strip) {
+      const g = lib.games.find(x => x.raw === c.gameRaw);
+      [...strip.children].forEach((el, i) => { el.style.backgroundImage = `url(${thumb(5000 + i * 13 + c.key.length, PALETTES[(i + 1) % PALETTES.length], true)})`; });
+    },
+    // Puts the page in a state for screenshots: index.html#clips, #menu, #player, #crop, #settings, #share, #live
+    autostart(ui) {
+      const h = location.hash.slice(1);
+      if (!h || ['games', 'settings', 'share', 'live'].includes(h)) return;
+      ui.openGame(h === 'all' ? null : 'Counter-Strike 2');
+      const first = ui.state.visible[1] || ui.state.visible[0];
+      if (h === 'menu') {
+        const c = ui.state.visible[4];
+        ui.select(c.stem);
+        const el = document.querySelector(`.clip[data-stem="${CSS.escape(c.stem)}"]`).getBoundingClientRect();
+        ui.showMenu(el.left + el.width * 0.55, el.top + el.height * 0.45, null, ui.clipMenuItems(c));
+      } else if (h === 'player') {
+        ui.openPlayer(first.stem);
+        const v = document.getElementById('player-video');
+        v.poster = first.thumb;
+        document.getElementById('scrub-fill').style.width = '41%';
+        document.getElementById('scrub-knob').style.left = '41%';
+        document.getElementById('t-cur').textContent = '0:12';
+        document.getElementById('t-dur').textContent = '0:30';
+        document.querySelector('#player .dialog').classList.add('playing');
+      } else if (h === 'crop') {
+        ui.openCrop(first.stem);
+        const v = document.getElementById('crop-video');
+        v.poster = thumb(5000 + 4 * 13 + first.key.length, PALETTES[5 % PALETTES.length], true);
+        setTimeout(() => { ui.crop.start = 6; ui.crop.end = 21.4; ui.crop.mockT = 13.2; ui.crop.draw(); }, 50);
+      }
+    },
+  };
+})();

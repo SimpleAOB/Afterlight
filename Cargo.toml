@@ -2,14 +2,21 @@
 name = "afterlight"
 version = "0.1.0"
 edition = "2021"
-description = "Low-overhead instant replay recorder for Windows (WGC capture + NVENC via Media Foundation)"
+description = "Instant replay recorder and live P2P screen share for Windows (WGC capture + NVENC)"
 
+# One exe: the tray app (recorder + screen share) and, with --window, the
+# Tauri window (web UI in web/).
 [workspace]
-# ui/ is the Clip History + Settings window (Tauri, web UI): AfterlightUI.exe.
-# `cargo build --release` builds both; the UI lands next to
-# Afterlight.exe in target\release.
-members = [".", "ui"]
-default-members = [".", "ui"]
+members = ["."]
+
+[features]
+default = ["custom-protocol"]
+# Serve the bundled web/ folder instead of a dev server. Plain `cargo build`
+# works this way, so the Tauri CLI and Node are not needed.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [[bin]]
 name = "Afterlight"
@@ -19,6 +26,18 @@ path = "src/main.rs"
 windows-core = "0.62"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The window
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+base64 = "0.22"
+ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+native-tls = "0.2"
+# Screen share: signaling websocket, Opus (pure Rust), WebRTC (str0m on
+# Windows' own crypto, so nothing in C is compiled)
+tungstenite = { version = "0.30", features = ["native-tls"] }
+opus-pure = "0.2"
+getrandom = "0.3"
+str0m = { version = "0.26", default-features = false, features = ["wincrypto"] }
 
 [dependencies.windows]
 version = "0.62"
@@ -51,6 +70,9 @@ features = [
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Performance",
+  "Win32_System_Time",
+  "Win32_System_Pipes",
+  "Win32_System_IO",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

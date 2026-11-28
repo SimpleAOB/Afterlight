@@ -1,11 +1,18 @@
-//! Afterlight: an always-on instant replay recorder for Windows.
-//! Lives in the tray. F7 saves the last 30 seconds to
-//! %USERPROFILE%\Videos\Afterlight as an MP4 (video + system audio + mic).
+//! Afterlight: an always-on instant replay recorder with live screen sharing.
+//!
+//! One exe, two kinds of process:
+//!   Afterlight.exe            the tray app: replay buffer (F7 saves the last
+//!                             30 s to Videos\Afterlight) and the screen share
+//!   Afterlight.exe --window   the window (Clips, Share, Settings), started
+//!                             on demand and gone when closed
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[macro_use]
 mod log;
 mod brand;
+mod ipc;
+mod share;
+mod ui;
 mod audio;
 mod mixer;
 mod capture;
@@ -41,12 +48,23 @@ use replay::{ReplayBuffer, Track};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_CLIP_DONE: u32 = WM_APP + 2;
+/// The share went live or stopped.
+const WM_SHARE_CHANGED: u32 = WM_APP + 4;
+/// Going live from the tray failed (LPARAM: boxed String).
+const WM_SHARE_FAILED: u32 = WM_APP + 5;
 const HOTKEY_ID: i32 = 1;
+const TIMER_LIVE: usize = 1;
 const ID_SAVE: usize = 100;
 const ID_OPEN: usize = 101;
 const ID_EXIT: usize = 102;
-const ID_HISTORY: usize = 103;
+const ID_WINDOW: usize = 103;
 const ID_SETTINGS: usize = 104;
+const ID_LIVE: usize = 105;
+const ID_COPY_LINK: usize = 106;
+
+/// Last share state seen by the tray ("live", "connecting", "error"), so an
+/// error is announced once.
+static LAST_SHARE_STATE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 struct Recorder {
     buf: Arc<ReplayBuffer>,
@@ -155,24 +173,81 @@ fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg:
     info.name
 }
 
-/// Opens the Clip History window (AfterlightUI.exe, the Tauri web UI in ui/)
-/// as its own process, so the recorder pays nothing for it while it is closed.
-fn open_history(settings: bool) {
-    let ui = std::env::current_exe().unwrap_or_default().with_file_name("AfterlightUI.exe");
-    let mut cmd = std::process::Command::new(&ui);
-    if settings {
-        cmd.arg("--settings");
+/// Opens the window on a page ("clips", "share", "settings"). It's this exe
+/// with --window, as its own process, so the recorder pays nothing for it
+/// while it is closed. It's single-instance: an open window just switches page.
+fn open_window(view: &str) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Err(e) = std::process::Command::new(&exe).args(["--window", "--view", view]).spawn() {
+        log!("Couldn't open the window: {e}");
     }
-    if let Err(e) = cmd.spawn() {
-        log!("Couldn't open Clip History ({}): {e}", ui.display());
-        if let Some(h) = std::num::NonZeroIsize::new(HWND_RAW.load(Ordering::Relaxed)) {
-            notify(
-                HWND(h.get() as *mut _),
-                "Clip History not found",
-                "Build it with: cargo build --release -p afterlight-ui",
-                true,
-            );
+}
+
+fn tray_hwnd() -> Option<HWND> {
+    std::num::NonZeroIsize::new(HWND_RAW.load(Ordering::Relaxed)).map(|h| HWND(h.get() as *mut _))
+}
+
+/// share::start/stop ran (from the tray menu or the window): refresh the tray.
+fn on_share_changed() {
+    if let Some(h) = tray_hwnd() {
+        unsafe {
+            let _ = PostMessageW(Some(h), WM_SHARE_CHANGED, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+fn toggle_live() {
+    if share::is_live() {
+        std::thread::spawn(share::stop);
+        return;
+    }
+    if !share::has_server() {
+        open_window("share");
+        return;
+    }
+    // Off the tray thread: connecting can take a moment.
+    std::thread::spawn(|| {
+        if let Err(e) = share::start() {
+            log!("Go live failed: {e}");
+            let boxed = Box::into_raw(Box::new(e));
+            unsafe {
+                match tray_hwnd() {
+                    Some(h) if PostMessageW(Some(h), WM_SHARE_FAILED, WPARAM(0), LPARAM(boxed as isize)).is_ok() => {}
+                    _ => drop(Box::from_raw(boxed)),
+                }
+            }
+        }
+    });
+}
+
+fn copy_share_link(hwnd: HWND) {
+    let link = share::link();
+    if link.is_empty() {
+        return;
+    }
+    match ui::shell::copy_text(&link) {
+        Ok(()) => notify(hwnd, "Link copied", &link, false),
+        Err(e) => notify(hwnd, "Couldn't copy the link", &e, true),
+    }
+}
+
+/// Tray icon and tooltip for the share state; announces a share error once.
+fn refresh_share(hwnd: HWND) {
+    let summary = share::summary();
+    let state = summary.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+    let prev = std::mem::replace(&mut *LAST_SHARE_STATE.lock().unwrap(), state.clone());
+    unsafe {
+        let nid = tray_data(hwnd);
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        if summary.is_some() {
+            let _ = SetTimer(Some(hwnd), TIMER_LIVE, 2000, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), TIMER_LIVE);
+        }
+    }
+    if state == "error" && prev != "error" {
+        let msg = summary.map(|s| s.2).unwrap_or_default();
+        notify(hwnd, "Share problem", if msg.is_empty() { "Open Share for details." } else { &msg }, true);
     }
 }
 
@@ -251,9 +326,56 @@ fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
     };
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
-    nid.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
-    copy_wide(&mut nid.szTip, &format!("Afterlight ({} saves last {} s)", hotkey_label(), user_settings::clip_seconds()));
+    let summary = share::summary();
+    nid.hIcon = tray_icon(summary.is_some());
+    let tip = match summary {
+        Some((state, watching, _)) => match state.as_str() {
+            "live" => format!("Afterlight · Live · {watching} watching"),
+            "error" => "Afterlight · Share problem".to_string(),
+            _ => "Afterlight · Connecting".to_string(),
+        },
+        None => format!("Afterlight · {} saves {} s", hotkey_label(), user_settings::clip_seconds()),
+    };
+    copy_wide(&mut nid.szTip, &tip);
     nid
+}
+
+/// The tray icon (idle or live), at the size this screen's tray uses.
+fn tray_icon(live: bool) -> HICON {
+    use std::sync::Mutex;
+    static CACHE: Mutex<[Option<isize>; 2]> = Mutex::new([None, None]);
+    const IDLE: [(i32, &[u8]); 7] = [
+        (16, include_bytes!("../icons/tray/idle-16.png")),
+        (20, include_bytes!("../icons/tray/idle-20.png")),
+        (24, include_bytes!("../icons/tray/idle-24.png")),
+        (32, include_bytes!("../icons/tray/idle-32.png")),
+        (40, include_bytes!("../icons/tray/idle-40.png")),
+        (48, include_bytes!("../icons/tray/idle-48.png")),
+        (64, include_bytes!("../icons/tray/idle-64.png")),
+    ];
+    const LIVE: [(i32, &[u8]); 7] = [
+        (16, include_bytes!("../icons/tray/live-16.png")),
+        (20, include_bytes!("../icons/tray/live-20.png")),
+        (24, include_bytes!("../icons/tray/live-24.png")),
+        (32, include_bytes!("../icons/tray/live-32.png")),
+        (40, include_bytes!("../icons/tray/live-40.png")),
+        (48, include_bytes!("../icons/tray/live-48.png")),
+        (64, include_bytes!("../icons/tray/live-64.png")),
+    ];
+    let mut cache = CACHE.lock().unwrap();
+    if let Some(h) = cache[live as usize] {
+        return HICON(h as *mut _);
+    }
+    unsafe {
+        let want = GetSystemMetrics(SM_CXSMICON).max(16);
+        let set = if live { &LIVE } else { &IDLE };
+        let (size, png) = set.iter().find(|(s, _)| *s >= want).copied().unwrap_or(set[set.len() - 1]);
+        let icon = CreateIconFromResourceEx(png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR)
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .unwrap_or_default();
+        cache[live as usize] = Some(icon.0 as isize);
+        icon
+    }
 }
 
 fn add_tray(hwnd: HWND) {
@@ -279,9 +401,17 @@ fn show_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let save = HSTRING::from(format!("Save last {} s\t{}", user_settings::clip_seconds(), hotkey_label()));
         let _ = AppendMenuW(menu, MF_STRING, ID_SAVE, &save);
-        let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, ID_HISTORY, w!("Clip history"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open clips folder"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        if share::is_live() {
+            let _ = AppendMenuW(menu, MF_STRING, ID_LIVE, w!("Stop sharing"));
+            let _ = AppendMenuW(menu, MF_STRING, ID_COPY_LINK, w!("Copy share link"));
+        } else {
+            let _ = AppendMenuW(menu, MF_STRING, ID_LIVE, w!("Go live"));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, ID_WINDOW, w!("Open Afterlight"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Clips folder"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
         let mut pt = POINT::default();
@@ -302,7 +432,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TRAY => {
                 match (lp.0 as u32) & 0xFFFF {
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                    WM_LBUTTONDBLCLK => open_history(false),
+                    WM_LBUTTONDBLCLK => open_window("clips"),
                     _ => {}
                 }
                 LRESULT(0)
@@ -311,13 +441,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 match wp.0 & 0xFFFF {
                     ID_SAVE => save_clip(),
                     ID_OPEN => open_clips_folder(),
-                    ID_HISTORY => open_history(false),
-                    ID_SETTINGS => open_history(true),
+                    ID_WINDOW => open_window("clips"),
+                    ID_SETTINGS => open_window("settings"),
+                    ID_LIVE => toggle_live(),
+                    ID_COPY_LINK => copy_share_link(hwnd),
                     ID_EXIT => {
                         let _ = DestroyWindow(hwnd);
                     }
                     _ => {}
                 }
+                LRESULT(0)
+            }
+            WM_SHARE_CHANGED => {
+                refresh_share(hwnd);
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == TIMER_LIVE => {
+                refresh_share(hwnd);
+                LRESULT(0)
+            }
+            WM_SHARE_FAILED => {
+                let msg = Box::from_raw(lp.0 as *mut String);
+                notify(hwnd, "Couldn't go live", &msg, true);
                 LRESULT(0)
             }
             WM_CLIP_DONE => {
@@ -336,6 +481,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_DESTROY => {
+                let _ = KillTimer(Some(hwnd), TIMER_LIVE);
+                share::stop();
                 let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
                 let nid = tray_data(hwnd);
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -405,6 +552,27 @@ fn error_box(text: &str) {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // Release builds have no console: put panics in the log.
+    std::panic::set_hook(Box::new(|info| {
+        let bt = std::backtrace::Backtrace::force_capture();
+        ui::paths::log(&format!("PANIC on {:?}: {info}\n{bt}", std::thread::current().name()));
+    }));
+    // The window (also "--history" from older shortcuts).
+    if args.iter().any(|a| a == "--window" || a == "--history") {
+        ui::run(&args);
+        return Ok(());
+    }
+    // Already running: starting Afterlight again opens the window.
+    let mutex = unsafe { CreateMutexW(None, true, w!("Local\\Afterlight.SingleInstance"))? };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = CloseHandle(mutex);
+        }
+        ui::run(&args);
+        return Ok(());
+    }
+
     // Before anything creates the new folders: move the old "Screen Clips Recorder" ones.
     let moved = brand::migrate();
     log::init();
@@ -415,11 +583,6 @@ fn main() -> Result<()> {
         log!("{note}");
     }
     user_settings::apply(user_settings::UserSettings::load());
-    // Shortcuts that start "Afterlight.exe --history" open the new window.
-    if std::env::args().any(|a| a == "--history") {
-        open_history(std::env::args().any(|a| a == "--settings"));
-        return Ok(());
-    }
     log!("Afterlight {} starting", env!("CARGO_PKG_VERSION"));
     // Clip info now lives in one clips.json in AppData: tidy up older .json files in the clips folder.
     std::thread::spawn(|| {
@@ -429,13 +592,6 @@ fn main() -> Result<()> {
         }
     });
     unsafe {
-        // One instance only.
-        let _mutex = CreateMutexW(None, true, w!("Local\\Afterlight.SingleInstance"))?;
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            error_box("Afterlight is already running (look for it in the tray).");
-            return Ok(());
-        }
-
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
         let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
@@ -464,6 +620,10 @@ fn main() -> Result<()> {
 
         // Re-encodes saved clips to AV1 on the GPU in the background (smaller files).
         shrink::start();
+        // The window drives the screen share (and asks its state) over a pipe.
+        share::set_on_change(on_share_changed);
+        share::new_room();
+        ipc::serve();
 
         let hinst = GetModuleHandleW(None)?;
         let class = user_settings::TRAY_CLASS;

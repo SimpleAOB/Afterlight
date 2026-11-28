@@ -1,0 +1,963 @@
+// The Afterlight window: Clips, Share (share.js) and Settings.
+// Talks to the Rust side (src/ui/*.rs) through Tauri's invoke(). When opened
+// in a plain browser (no Tauri), mock.js stands in with sample data.
+'use strict';
+
+const TAURI = window.__TAURI__;
+const invoke = TAURI ? (cmd, args) => TAURI.core.invoke(cmd, args) : (cmd, args) => window.MockApi.invoke(cmd, args);
+// Files are served by the app's own clip:// protocol (range requests + CORS, so
+// <video> can seek and thumbnails can be drawn to a canvas).
+const fileUrl = p => (!p ? '' : TAURI ? TAURI.core.convertFileSrc(p, 'clip') : window.MockApi.fileUrl(p));
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg>',
+  crop: '<svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg>',
+  rename: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>',
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
+  image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  reset: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5"/></svg>',
+  ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>',
+  scissors: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
+};
+
+// ---------------------------------------------------------------- state
+const state = {
+  lib: { clips: [], games: [], clipsDir: '', recorder: { running: true, hotkey: 'F7', clipSeconds: 30 } },
+  view: 'games',       // 'games' | 'clips'
+  game: null,          // null = all clips, otherwise the game's raw tag
+  sort: 'Date',
+  desc: true,
+  query: '',
+  selected: null,      // clip stem
+  visible: [],         // clips in the grid, in order
+};
+
+// ---------------------------------------------------------------- pages
+const PAGES = ['clips', 'share', 'settings'];
+let page = 'clips';
+function showPage(p) {
+  if (!PAGES.includes(p)) p = 'clips';
+  const was = page;
+  page = p;
+  hideMenu();
+  hotkeyPicker.cancel();
+  for (const id of PAGES) $('#page-' + id).hidden = id !== p;
+  document.querySelectorAll('.rail-btn').forEach(b => b.classList.toggle('on', b.dataset.page === p));
+  if (p === 'clips' && was !== 'clips') loadLibrary();
+  if (p === 'settings') loadSettings();
+  window.Share?.shown(p === 'share');
+}
+document.querySelectorAll('.rail-btn').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+
+// ---------------------------------------------------------------- formatting
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function keyDate(key) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)/.exec(key || '');
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+}
+function clock(d) {
+  const h = d.getHours(), ap = h >= 12 ? 'PM' : 'AM';
+  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${ap}`;
+}
+function whenLabel(key) {
+  const d = keyDate(key);
+  if (!d) return key;
+  const now = new Date();
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(now) - day(d)) / 86400000);
+  if (diff === 0) return `Today, ${clock(d)}`;
+  if (diff === 1) return `Yesterday, ${clock(d)}`;
+  const year = d.getFullYear() !== now.getFullYear() ? ` ${d.getFullYear()}` : '';
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}${year}, ${clock(d)}`;
+}
+function ago(key) {
+  const d = keyDate(key);
+  if (!d) return '';
+  const s = (Date.now() - d.getTime()) / 1000;
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 86400 * 14) return `${Math.round(s / 86400)} d ago`;
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
+const fmtLen = s => (s == null ? '–:––' : `${Math.floor(Math.round(s) / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}`);
+function fmtTime(s) {
+  const cs = Math.round(Math.max(0, s) * 100);
+  return `${Math.floor(cs / 6000)}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+}
+function fmtSize(b) {
+  const mb = b / 1048576;
+  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`;
+}
+const resLabel = (w, h) => (!h ? '' : h >= 2160 ? '4K' : h >= 1440 ? '1440p' : h >= 1080 ? '1080p' : `${h}p`);
+const TINTS = ['#5b2a33', '#5a3a22', '#23384f', '#1f4a45', '#3d2e55', '#2f4526', '#4d2b4a', '#2b3f5a'];
+function tint(name) {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.codePointAt(0)) >>> 0;
+  return TINTS[h % TINTS.length];
+}
+function initials(name) {
+  if (name === 'Untagged') return '?';
+  const w = name.replace(/[^\p{L}\p{N} ]/gu, ' ').split(/\s+/).filter(Boolean);
+  if (!w.length) return '?';
+  return (w.length === 1 ? w[0].slice(0, 2) : w[0][0] + w[1][0]).toUpperCase();
+}
+
+// ---------------------------------------------------------------- toasts
+function toast(text, err = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (err ? ' err' : '');
+  el.innerHTML = (err ? ICON.warn : ICON.check) + `<span>${esc(text)}</span>`;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), err ? 5000 : 2600);
+}
+async function run(promise, okText) {
+  try {
+    const r = await promise;
+    if (okText) toast(okText);
+    return r;
+  } catch (e) {
+    toast(String(e?.message ?? e), true);
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------- library
+async function loadLibrary() {
+  try {
+    state.lib = await invoke('list_library');
+    if (state.lib.sort && !loadLibrary.sortRead) {
+      state.sort = state.lib.sort;
+      state.desc = state.lib.desc;
+      loadLibrary.sortRead = true;
+    }
+  } catch (e) {
+    toast(`Couldn't read the clips folder: ${e}`, true);
+  }
+  render();
+}
+
+const gameName = raw => state.lib.games.find(g => g.raw === raw)?.name ?? (raw || 'Untagged');
+const gameOf = raw => state.lib.games.find(g => g.raw === raw);
+
+function clipsInView() {
+  let list = state.lib.clips.filter(c => state.game === null || c.gameRaw === state.game);
+  const q = state.query.trim().toLowerCase();
+  if (q) list = list.filter(c => `${c.stem} ${c.game} ${whenLabel(c.key)}`.toLowerCase().includes(q));
+  const by = {
+    Date: (a, b) => a.key.localeCompare(b.key),
+    Game: (a, b) => a.game.localeCompare(b.game) || a.key.localeCompare(b.key),
+    Length: (a, b) => (a.duration ?? 0) - (b.duration ?? 0) || a.key.localeCompare(b.key),
+    Size: (a, b) => a.size - b.size,
+  }[state.sort];
+  list.sort(by);
+  if (state.desc) list.reverse();
+  return list;
+}
+
+// ---------------------------------------------------------------- rendering
+function render() {
+  const inClips = state.view === 'clips';
+  $('#games-view').hidden = inClips;
+  $('#clips-view').hidden = !inClips;
+  $('#back').hidden = !inClips;
+  $('#sortbox').hidden = !inClips;
+  $('#search').placeholder = inClips ? 'Search clips' : 'Search games';
+  if (inClips) {
+    const name = state.game === null ? 'All clips' : gameName(state.game);
+    $('#title').textContent = name;
+    renderClips();
+  } else {
+    $('#title').textContent = 'Clips';
+    $('#subtitle').textContent = state.lib.games.length ? `${state.lib.games.length} game${state.lib.games.length === 1 ? '' : 's'}` : '';
+    renderGames();
+  }
+  renderStatus();
+}
+
+function posterStyle(g) {
+  return g?.poster ? `background-image:url('${fileUrl(g.poster)}')` : `background:${tint(g?.name ?? '')}`;
+}
+
+function renderGames() {
+  const q = state.query.trim().toLowerCase();
+  const games = state.lib.games.filter(g => !q || g.name.toLowerCase().includes(q));
+  const total = state.lib.clips.length;
+  const mosaic = state.lib.games.filter(g => g.poster).slice(0, 4)
+    .map(g => `<div style="background-image:url('${fileUrl(g.poster)}')"></div>`).join('');
+  let html = '';
+  if (!q) {
+    html += `<button class="tile" data-game="*">
+      <div class="poster all"><div class="mosaic">${mosaic}</div><span class="count">${total}</span><div class="label">All clips</div></div>
+      <div class="name">All clips</div><div class="meta">${fmtSize(state.lib.clips.reduce((s, c) => s + c.size, 0))} total</div>
+    </button>`;
+  }
+  for (const g of games) {
+    html += `<button class="tile" data-game="${esc(g.raw)}">
+      <div class="poster" style="${posterStyle(g)}">${g.poster ? '' : `<div class="initials">${esc(initials(g.name))}</div>`}<span class="count">${g.count}</span></div>
+      <div class="name" title="${esc(g.name)}">${esc(g.name)}</div><div class="meta">${g.count} clip${g.count === 1 ? '' : 's'} · ${ago(g.latest)}</div>
+    </button>`;
+  }
+  $('#games').innerHTML = html || '<div class="empty">No games match.</div>';
+}
+
+function renderClips() {
+  const list = clipsInView();
+  state.visible = list;
+  const size = list.reduce((s, c) => s + c.size, 0);
+  $('#subtitle').textContent = `${list.length} clip${list.length === 1 ? '' : 's'} · ${fmtSize(size)}`;
+  document.querySelectorAll('#sortbox .seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === state.sort));
+  $('#dir').classList.toggle('asc', !state.desc);
+  $('#dir').title = { Date: ['Oldest first', 'Newest first'], Game: ['A to Z', 'Z to A'], Length: ['Shortest first', 'Longest first'], Size: ['Smallest first', 'Largest first'] }[state.sort][+state.desc];
+  const showGame = state.game === null;
+  $('#clips').innerHTML = list.map(c => {
+    const thumb = c.thumb ? `style="background-image:url('${fileUrl(c.thumb)}')"` : '';
+    const parts = [showGame ? esc(c.game) : null, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps}` : ''), c.av1 ? 'AV1' : null, c.renamed ? esc(c.stem) : null].filter(Boolean);
+    return `<button class="clip${state.selected === c.stem ? ' sel' : ''}" data-stem="${esc(c.stem)}">
+      <div class="thumb${c.thumb ? '' : ' loading'}" ${thumb}>
+        ${c.croppedFrom ? `<span class="badge">${ICON.scissors}Cropped</span>` : ''}
+        <span class="playglyph">${ICON.play}</span><span class="dur">${fmtLen(c.duration)}</span>
+      </div>
+      <div class="info">
+        <div class="line1"><span class="when" title="${esc(c.file)}">${esc(c.renamed ? c.stem : whenLabel(c.key))}</span><span class="size">${fmtSize(c.size)}</span></div>
+        <div class="line2">${(c.renamed ? [whenLabel(c.key), ...parts.slice(0, -1)] : parts).join('<span class="dot">·</span>')}</div>
+      </div>
+    </button>`;
+  }).join('');
+  $('#clips-empty').hidden = list.length > 0;
+  thumbs.observe();
+}
+
+function renderStatus() {
+  const r = state.lib.recorder || {};
+  const total = state.lib.clips.reduce((s, c) => s + c.size, 0);
+  $('#statusbar').innerHTML = `
+    <span class="rec${r.running ? '' : ' off'}"><i></i>${r.running ? 'Replay buffer on' : 'Afterlight isn’t running'}</span>
+    <span><kbd>${esc(r.hotkey || 'F7')}</kbd> saves the last ${r.clipSeconds || 30} s</span>
+    <span class="grow"></span>
+    <span>${state.lib.clips.length} clips · ${fmtSize(total)}</span>
+    <button class="btn ghost" id="open-folder" style="height:26px;padding:0 8px;font-size:12.5px">${ICON.folder}Open folder</button>`;
+}
+
+// ---------------------------------------------------------------- navigation
+function openGame(raw) {
+  state.game = raw;
+  state.view = 'clips';
+  state.query = '';
+  $('#search').value = '';
+  state.selected = null;
+  render();
+  $('#main').scrollTop = 0;
+}
+function goHome() {
+  state.view = 'games';
+  state.query = '';
+  $('#search').value = '';
+  render();
+}
+
+$('#games').addEventListener('click', e => {
+  const t = e.target.closest('.tile');
+  if (t) openGame(t.dataset.game === '*' ? null : t.dataset.game);
+});
+$('#back').addEventListener('click', goHome);
+$('#search').addEventListener('input', e => { state.query = e.target.value; render(); });
+document.querySelectorAll('#sortbox .seg button').forEach(b => b.addEventListener('click', () => {
+  if (state.sort === b.dataset.sort) state.desc = !state.desc;
+  else { state.sort = b.dataset.sort; state.desc = b.dataset.sort !== 'Game'; }
+  invoke('set_sort', { sort: state.sort, desc: state.desc }).catch(() => {});
+  renderClips();
+}));
+$('#dir').addEventListener('click', () => {
+  state.desc = !state.desc;
+  invoke('set_sort', { sort: state.sort, desc: state.desc }).catch(() => {});
+  renderClips();
+});
+$('#statusbar').addEventListener('click', e => {
+  if (e.target.closest('#open-folder')) invoke('open_clips_folder').catch(err => toast(String(err), true));
+});
+
+const clipBy = stem => state.lib.clips.find(c => c.stem === stem);
+function select(stem) {
+  state.selected = stem;
+  document.querySelectorAll('.clip').forEach(el => el.classList.toggle('sel', el.dataset.stem === stem));
+}
+$('#clips').addEventListener('click', e => {
+  const el = e.target.closest('.clip');
+  if (!el) return;
+  select(el.dataset.stem);
+  openPlayer(el.dataset.stem);
+});
+$('#clips').addEventListener('focusin', e => {
+  const el = e.target.closest('.clip');
+  if (el) select(el.dataset.stem);
+});
+
+// ---------------------------------------------------------------- context menus
+const menu = $('#menu');
+function showMenu(x, y, head, items) {
+  menu.innerHTML = (head ? `<div class="menu-head">${esc(head)}</div>` : '') + items.map((it, i) => it === '-' ? '<hr>' :
+    `<button role="menuitem" data-i="${i}" class="${it.danger ? 'danger' : ''}">${it.icon || ''}<span>${esc(it.label)}</span>${it.key ? `<span class="key">${it.key}</span>` : ''}</button>`).join('');
+  menu.hidden = false;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.min(x, innerWidth - r.width - 8) + 'px';
+  menu.style.top = Math.min(y, innerHeight - r.height - 8) + 'px';
+  menu.onclick = e => {
+    const b = e.target.closest('button[data-i]');
+    if (!b) return;
+    hideMenu();
+    items[+b.dataset.i].run();
+  };
+  menu.querySelector('button')?.focus({ preventScroll: true });
+}
+function hideMenu() { menu.hidden = true; }
+document.addEventListener('mousedown', e => { if (!menu.hidden && !menu.contains(e.target)) hideMenu(); });
+window.addEventListener('blur', hideMenu);
+window.addEventListener('resize', hideMenu);
+$('#main').addEventListener('scroll', hideMenu);
+
+function clipMenuItems(c) {
+  return [
+    { label: 'Play', icon: ICON.play, key: 'Enter', run: () => openPlayer(c.stem) },
+    { label: 'Crop…', icon: ICON.crop, run: () => openCrop(c.stem) },
+    { label: 'Rename…', icon: ICON.rename, key: 'F2', run: () => renameClip(c.stem) },
+    '-',
+    { label: 'Copy file', icon: ICON.copy, key: 'Ctrl+C', run: () => run(invoke('copy_file', { path: c.path }), 'Copied') },
+    { label: 'Copy path', icon: ICON.link, run: () => run(invoke('copy_text', { text: c.path }), 'Path copied') },
+    { label: 'Show in folder', icon: ICON.folder, run: () => invoke('show_in_folder', { path: c.path }) },
+    { label: 'Open in default player', icon: ICON.ext, run: () => invoke('open_external', { path: c.path }) },
+    '-',
+    { label: 'Delete', icon: ICON.trash, key: 'Del', danger: true, run: () => deleteClip(c.stem) },
+  ];
+}
+
+document.addEventListener('contextmenu', e => {
+  e.preventDefault(); // no browser menu anywhere
+  if (!$('#player').hidden || !$('#crop').hidden) return;
+  const clip = e.target.closest('.clip');
+  if (clip) {
+    const c = clipBy(clip.dataset.stem);
+    select(c.stem);
+    showMenu(e.clientX, e.clientY, null, clipMenuItems(c));
+    return;
+  }
+  const tile = e.target.closest('.tile[data-game]:not([data-game="*"])');
+  if (tile) {
+    const raw = tile.dataset.game;
+    const g = gameOf(raw);
+    showMenu(e.clientX, e.clientY, g.name, [
+      { label: 'Rename game…', icon: ICON.rename, run: () => renameGame(raw) },
+      { label: 'Choose poster…', icon: ICON.image, run: () => run(invoke('pick_poster', { game: raw })).then(p => p && loadLibrary()) },
+      { label: 'Find poster online', icon: ICON.download, run: () => findPoster(raw) },
+      ...(g.posterIsUser ? [{ label: 'Reset poster', icon: ICON.reset, run: () => run(invoke('clear_poster', { game: raw })).then(loadLibrary) }] : []),
+    ]);
+  }
+});
+
+async function findPoster(raw) {
+  try {
+    const p = await invoke('fetch_poster', { game: raw, force: true });
+    if (p) { toast('Poster downloaded'); loadLibrary(); }
+    else toast(`No poster found for ${gameName(raw)}`, true);
+  } catch (e) {
+    toast(String(e), true);
+  }
+}
+
+// ---------------------------------------------------------------- dialogs
+const dialogs = ['player', 'crop', 'rename', 'confirm'];
+function openDialog(id) { hideMenu(); $('#' + id).hidden = false; }
+function closeDialog(id) {
+  $('#' + id).hidden = true;
+  if (id === 'player') player.stop();
+  if (id === 'crop') crop.stop();
+}
+const topDialog = () => [...dialogs].reverse().find(id => !$('#' + id).hidden);
+for (const id of dialogs) {
+  const o = $('#' + id);
+  o.addEventListener('mousedown', e => { if (e.target === o) closeDialog(id); });
+  o.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeDialog(id)));
+}
+
+// rename (clip or game)
+let renameDone = null;
+function askName(title, label, value, suffix, onOk) {
+  $('#rename-title').textContent = title;
+  $('#rename-label').textContent = label;
+  $('#rename-suffix').textContent = suffix;
+  $('#rename-suffix').hidden = !suffix;
+  $('#rename-error').textContent = '';
+  const input = $('#rename-input');
+  input.value = value;
+  renameDone = onOk;
+  openDialog('rename');
+  input.focus();
+  input.select();
+}
+$('#rename-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const v = $('#rename-input').value.trim();
+  try {
+    await renameDone(v);
+    closeDialog('rename');
+  } catch (err) {
+    $('#rename-error').textContent = String(err?.message ?? err);
+  }
+});
+function renameClip(stem) {
+  const c = clipBy(stem);
+  askName('Rename clip', 'File name', c.stem, '.mp4', async name => {
+    if (!name) throw new Error('Enter a name');
+    if (/[<>:"/\\|?*\x00-\x1f]/.test(name)) throw new Error('Can’t contain < > : " / \\ | ? *');
+    if (name === c.stem) return;
+    const r = await invoke('rename_clip', { path: c.path, name });
+    if (state.selected === stem) state.selected = r.stem;
+    toast('Renamed');
+    await loadLibrary();
+  });
+}
+function renameGame(raw) {
+  askName('Rename game', 'Name', gameName(raw), '', async name => {
+    await invoke('rename_game', { raw, name });
+    await loadLibrary();
+  });
+}
+
+// delete
+let confirmOk = null;
+function deleteClip(stem) {
+  const c = clipBy(stem);
+  $('#confirm-title').textContent = 'Delete this clip?';
+  $('#confirm-text').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} (${fmtSize(c.size)})`;
+  confirmOk = async () => {
+    const idx = state.visible.findIndex(x => x.stem === stem);
+    await run(invoke('delete_clip', { path: c.path }), 'Moved to the Recycle Bin');
+    if (!$('#player').hidden && player.stem === stem) {
+      const next = state.visible[idx + 1] || state.visible[idx - 1];
+      next && next.stem !== stem ? player.load(next.stem) : closeDialog('player');
+    }
+    await loadLibrary();
+  };
+  openDialog('confirm');
+  $('#confirm-ok').focus();
+}
+$('#confirm-ok').addEventListener('click', async () => {
+  closeDialog('confirm');
+  try { await confirmOk?.(); } catch { /* toast shown */ }
+});
+
+// ---------------------------------------------------------------- player
+const player = {
+  v: $('#player-video'),
+  stem: null,
+  load(stem) {
+    const c = clipBy(stem);
+    if (!c) return;
+    this.stem = stem;
+    select(stem);
+    $('#player-title').textContent = c.renamed ? c.stem : whenLabel(c.key);
+    $('#player-sub').textContent = [c.game, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps} fps` : ''), fmtLen(c.duration), fmtSize(c.size)].filter(Boolean).join(' · ');
+    this.v.src = fileUrl(c.path);
+    this.v.play().catch(() => {});
+    const i = state.visible.findIndex(x => x.stem === stem);
+    $('#player-prev').disabled = i <= 0;
+    $('#player-next').disabled = i < 0 || i >= state.visible.length - 1;
+  },
+  step(d) {
+    const i = state.visible.findIndex(x => x.stem === this.stem);
+    const n = state.visible[i + d];
+    if (n) this.load(n.stem);
+  },
+  stop() { this.v.pause(); this.v.removeAttribute('src'); this.v.load(); },
+};
+function openPlayer(stem) {
+  openDialog('player');
+  player.load(stem);
+}
+const pv = player.v;
+const syncPlay = () => $('#player .dialog').classList.toggle('playing', !pv.paused);
+pv.addEventListener('play', syncPlay);
+pv.addEventListener('pause', syncPlay);
+pv.addEventListener('timeupdate', drawScrub);
+pv.addEventListener('loadedmetadata', drawScrub);
+pv.addEventListener('click', () => (pv.paused ? pv.play() : pv.pause()));
+$('#pp').addEventListener('click', () => (pv.paused ? pv.play() : pv.pause()));
+$('#player-prev').addEventListener('click', () => player.step(-1));
+$('#player-next').addEventListener('click', () => player.step(1));
+function drawScrub() {
+  const d = pv.duration || clipBy(player.stem)?.duration || 0;
+  const p = d ? (pv.currentTime / d) * 100 : 0;
+  $('#scrub-fill').style.width = p + '%';
+  $('#scrub-knob').style.left = p + '%';
+  $('#t-cur').textContent = fmtLen(Math.floor(pv.currentTime || 0));
+  $('#t-dur').textContent = fmtLen(d);
+}
+dragOn($('#scrub'), frac => { if (pv.duration) { pv.currentTime = frac * pv.duration; drawScrub(); } });
+const vol = $('#volume');
+function syncVol() {
+  vol.style.setProperty('--p', (pv.muted ? 0 : pv.volume) * 100 + '%');
+  $('#mute').classList.toggle('muted', pv.muted || pv.volume === 0);
+}
+vol.addEventListener('input', () => { pv.volume = +vol.value; pv.muted = false; syncVol(); savePrefs(); });
+$('#mute').addEventListener('click', () => { pv.muted = !pv.muted; syncVol(); savePrefs(); });
+function savePrefs() { try { localStorage.setItem('player', JSON.stringify({ volume: pv.volume, muted: pv.muted })); } catch { } }
+try { const p = JSON.parse(localStorage.getItem('player') || '{}'); if (p.volume != null) { pv.volume = p.volume; vol.value = p.volume; pv.muted = !!p.muted; } } catch { }
+syncVol();
+$('#player .dialog-actions').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const c = clipBy(player.stem);
+  if (!c) return;
+  ({
+    crop: () => { const t = pv.currentTime; closeDialog('player'); openCrop(c.stem, t); },
+    copy: () => run(invoke('copy_file', { path: c.path }), 'Copied'),
+    folder: () => invoke('show_in_folder', { path: c.path }),
+    delete: () => deleteClip(c.stem),
+  })[b.dataset.act]();
+});
+
+// Calls fn(fraction 0..1) while the pointer is held on el.
+function dragOn(el, fn, onEnd) {
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    el.setPointerCapture(e.pointerId);
+    const r = el.getBoundingClientRect();
+    const at = ev => fn(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), ev);
+    at(e);
+    const move = ev => at(ev);
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); onEnd?.(); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  });
+}
+
+// ---------------------------------------------------------------- crop
+const crop = {
+  v: $('#crop-video'),
+  stem: null, dur: 0, start: 0, end: 0, keys: [], playing: false, raf: 0,
+  async load(stem, at) {
+    const c = clipBy(stem);
+    this.stem = stem;
+    this.dur = c.duration || 0;
+    this.start = 0;
+    this.end = this.dur;
+    this.keys = [];
+    $('#crop-sub').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} · ${c.game} · ${fmtLen(c.duration)}`;
+    $('#strip').innerHTML = '';
+    $('#keys').innerHTML = '';
+    this.v.src = fileUrl(c.path);
+    this.v.addEventListener('loadedmetadata', () => {
+      this.dur = this.v.duration || this.dur;
+      if (this.end === 0 || this.end > this.dur) this.end = this.dur;
+      if (at) this.v.currentTime = at;
+      this.draw();
+      filmstrip(c, this.dur);
+    }, { once: true });
+    this.draw();
+    if (!TAURI) filmstrip(c, this.dur);
+    try {
+      this.keys = await invoke('keyframes', { path: c.path });
+      $('#keys').innerHTML = this.keys.map(k => `<i style="left:${(k / (this.dur || 1)) * 100}%"></i>`).join('');
+    } catch { this.keys = []; }
+  },
+  snap(t) {
+    if (!this.keys.length) return t;
+    let best = this.keys[0];
+    for (const k of this.keys) if (Math.abs(k - t) < Math.abs(best - t)) best = k;
+    return best;
+  },
+  draw() {
+    const d = this.dur || 1, pct = x => (x / d) * 100 + '%';
+    $('#h-start').style.left = pct(this.start);
+    $('#h-end').style.left = pct(this.end);
+    $('#range').style.left = pct(this.start);
+    $('#range').style.width = ((this.end - this.start) / d) * 100 + '%';
+    $('#dim-l').style.width = pct(this.start);
+    $('#dim-r').style.width = ((d - this.end) / d) * 100 + '%';
+    $('#playhead').style.left = pct((TAURI ? this.v.currentTime : this.mockT) || 0);
+    $('#c-start').textContent = fmtTime(this.start);
+    $('#c-end').textContent = fmtTime(this.end);
+    $('#c-len').textContent = fmtTime(this.end - this.start);
+    $('#crop-save').disabled = this.end - this.start < 0.5 || (this.start < 0.05 && this.end > this.dur - 0.05);
+  },
+  seek(t) {
+    // fastSeek jumps to the nearest keyframe while dragging, which is what makes scrubbing feel instant.
+    if (this.v.fastSeek && this.dragging) this.v.fastSeek(t); else this.v.currentTime = t;
+  },
+  play() {
+    if (this.v.currentTime < this.start || this.v.currentTime >= this.end - 0.05) this.v.currentTime = this.start;
+    this.v.play().catch(() => {});
+  },
+  tick() {
+    if (!this.v.paused && this.v.currentTime >= this.end) { this.v.pause(); this.v.currentTime = this.end; }
+    this.draw();
+    this.raf = requestAnimationFrame(() => this.tick());
+  },
+  stop() { cancelAnimationFrame(this.raf); this.v.pause(); this.v.removeAttribute('src'); this.v.load(); },
+};
+function openCrop(stem, at) {
+  openDialog('crop');
+  crop.load(stem, at);
+  cancelAnimationFrame(crop.raf);
+  crop.tick();
+}
+const cv = crop.v;
+const syncCropPlay = () => $('#crop-pp').classList.toggle('playing', !cv.paused);
+cv.addEventListener('play', syncCropPlay);
+cv.addEventListener('pause', syncCropPlay);
+cv.addEventListener('click', () => (cv.paused ? crop.play() : cv.pause()));
+$('#crop-pp').addEventListener('click', () => (cv.paused ? crop.play() : cv.pause()));
+function handleDrag(el, which) {
+  const tl = $('#timeline');
+  el.addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    el.setPointerCapture(e.pointerId);
+    cv.pause();
+    crop.dragging = true;
+    const r = tl.getBoundingClientRect();
+    const move = ev => {
+      let t = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * crop.dur;
+      if (which === 'start') { t = Math.min(crop.snap(t), crop.end - 0.5); crop.start = Math.max(0, t); crop.seek(crop.start); }
+      else { crop.end = Math.max(t, crop.start + 0.5); crop.seek(crop.end); }
+      crop.draw();
+    };
+    move(e);
+    const up = () => { crop.dragging = false; crop.seek(which === 'start' ? crop.start : crop.end); el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  });
+  el.addEventListener('keydown', e => {
+    const d = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    if (which === 'start') {
+      const ks = crop.keys.length ? crop.keys : [...Array(Math.ceil(crop.dur))].map((_, i) => i);
+      const i = ks.findIndex(k => k >= crop.start - 0.01);
+      const n = ks[Math.min(ks.length - 1, Math.max(0, i + d))];
+      if (n < crop.end - 0.5) crop.start = n;
+      crop.seek(crop.start);
+    } else {
+      crop.end = Math.min(crop.dur, Math.max(crop.start + 0.5, crop.end + d * (e.shiftKey ? 1 : 1 / 30)));
+      crop.seek(crop.end);
+    }
+    crop.draw();
+  });
+}
+handleDrag($('#h-start'), 'start');
+handleDrag($('#h-end'), 'end');
+// Click or drag on the strip scrubs the playhead.
+$('#timeline').addEventListener('pointerdown', e => {
+  if (e.target.closest('.handle')) return;
+  const tl = $('#timeline');
+  tl.setPointerCapture(e.pointerId);
+  cv.pause();
+  crop.dragging = true;
+  const r = tl.getBoundingClientRect();
+  const move = ev => { crop.seek(Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * crop.dur); crop.draw(); };
+  move(e);
+  const up = () => { crop.dragging = false; tl.removeEventListener('pointermove', move); tl.removeEventListener('pointerup', up); };
+  tl.addEventListener('pointermove', move);
+  tl.addEventListener('pointerup', up);
+});
+$('#crop-save').addEventListener('click', async () => {
+  const c = clipBy(crop.stem);
+  const btn = $('#crop-save');
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const r = await invoke('crop_clip', { path: c.path, start: crop.start, end: crop.end });
+    closeDialog('crop');
+    toast(`Saved a ${fmtLen(r.duration)} clip`);
+    await loadLibrary();
+    select(r.stem);
+    document.querySelector(`.clip[data-stem="${CSS.escape(r.stem)}"]`)?.scrollIntoView({ block: 'nearest' });
+  } catch (e) {
+    toast(`Couldn't crop: ${e}`, true);
+  } finally {
+    btn.textContent = 'Save as new clip';
+    btn.disabled = false;
+  }
+});
+
+// Frames along the crop timeline, decoded by a second hidden <video>.
+async function filmstrip(c, dur) {
+  const strip = $('#strip');
+  const n = Math.max(6, Math.min(14, Math.round(strip.clientWidth / 90)));
+  strip.innerHTML = '<div></div>'.repeat(n);
+  if (!TAURI) { window.MockApi.filmstrip(c, strip); return; }
+  const v = document.createElement('video');
+  v.muted = true;
+  v.preload = 'auto';
+  v.crossOrigin = 'anonymous';
+  v.src = fileUrl(c.path);
+  const canvas = document.createElement('canvas');
+  canvas.width = 160; canvas.height = 90;
+  const g = canvas.getContext('2d');
+  const stem = crop.stem;
+  for (let i = 0; i < n; i++) {
+    if (crop.stem !== stem || $('#crop').hidden) break;
+    await seekTo(v, ((i + 0.5) / n) * dur);
+    g.drawImage(v, 0, 0, 160, 90);
+    strip.children[i].style.backgroundImage = `url(${canvas.toDataURL('image/jpeg', 0.7)})`;
+  }
+  v.removeAttribute('src');
+  v.load();
+}
+function seekTo(v, t) {
+  return new Promise(res => {
+    const done = () => { v.removeEventListener('seeked', done); clearTimeout(to); res(); };
+    const to = setTimeout(done, 3000);
+    const go = () => { v.addEventListener('seeked', done); v.currentTime = t; };
+    v.readyState >= 1 ? go() : v.addEventListener('loadedmetadata', go, { once: true });
+  });
+}
+
+// ---------------------------------------------------------------- thumbnails
+// Clips without a cached thumbnail get one made here (WebView2 decodes the
+// H.264 on the GPU), then the Rust side saves it for next time.
+const thumbs = {
+  queue: [], busy: false, io: null,
+  observe() {
+    this.io?.disconnect();
+    this.io = new IntersectionObserver(entries => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const c = clipBy(en.target.dataset.stem);
+        if (c && !c.thumb && !this.queue.includes(c.stem)) this.queue.push(c.stem);
+        this.io.unobserve(en.target);
+      }
+      this.pump();
+    }, { root: $('#main'), rootMargin: '300px' });
+    document.querySelectorAll('.clip').forEach(el => { if (!clipBy(el.dataset.stem)?.thumb) this.io.observe(el); });
+  },
+  async pump() {
+    if (this.busy || !TAURI) return;
+    this.busy = true;
+    const v = document.createElement('video');
+    v.muted = true;
+    v.preload = 'auto';
+    v.crossOrigin = 'anonymous';
+    const canvas = document.createElement('canvas');
+    canvas.width = 480; canvas.height = 270;
+    const g = canvas.getContext('2d');
+    while (this.queue.length) {
+      const c = clipBy(this.queue.shift());
+      if (!c || c.thumb) continue;
+      try {
+        v.src = fileUrl(c.path);
+        await seekTo(v, Math.min(1, (c.duration || 2) / 2));
+        if (!v.videoWidth) continue;
+        g.drawImage(v, 0, 0, 480, 270);
+        const data = canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
+        c.thumb = await invoke('save_thumb', { stem: c.stem, jpegBase64: data });
+        const el = document.querySelector(`.clip[data-stem="${CSS.escape(c.stem)}"] .thumb`);
+        if (el) { el.classList.remove('loading'); el.style.backgroundImage = `url('${fileUrl(c.thumb)}')`; }
+      } catch { /* leave the placeholder */ }
+    }
+    v.removeAttribute('src');
+    v.load();
+    this.busy = false;
+  },
+};
+
+// ---------------------------------------------------------------- settings
+const LENGTHS = [5, 10, 15, 20, 30, 45, 60, 75, 90, 120];
+let settings = null;
+let saveTimer = 0;
+const lenLabel = s => (s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s / 60} min`);
+
+async function loadSettings() {
+  try { settings = await invoke('get_settings'); } catch (e) { toast(String(e), true); return; }
+  const s = settings;
+  setRange('#s-sys', s.system_volume);
+  setRange('#s-mic', s.mic_volume);
+  $('#s-norm').checked = s.normalize;
+  $('#s-shrink').checked = s.shrink_av1 !== false;
+  setRange('#s-len', Math.max(0, LENGTHS.indexOf(nearest(LENGTHS, s.clip_seconds))));
+  $('#s-hotkey').textContent = hotkeyLabel(s.hotkey);
+  $('#s-auto').checked = s.autostart;
+  $('#s-sgdb').value = s.steamgriddb_key || '';
+  syncSettingsLabels();
+  footNote(s.recorder_running ? '' : 'Afterlight isn’t running', !s.recorder_running);
+}
+const nearest = (arr, v) => arr.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+function setRange(sel, v) { const el = $(sel); el.value = v; paintRange(el); }
+function paintRange(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min)) * 100 + '%'); }
+function syncSettingsLabels() {
+  const sys = +$('#s-sys').value, mic = +$('#s-mic').value, len = LENGTHS[+$('#s-len').value];
+  $('#s-sys-v').textContent = sys + '%';
+  $('#s-mic-v').textContent = mic + '%';
+  $('#s-sys-v').classList.toggle('boost', sys > 100);
+  $('#s-mic-v').classList.toggle('boost', mic > 100);
+  $('#s-len-v').textContent = lenLabel(len);
+  const mb = settings?.buffer_mb_per_sec ? Math.round(len * settings.buffer_mb_per_sec) : null;
+  $('#s-len-hint').textContent = mb ? `About ${mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB'} of RAM` : '';
+}
+for (const id of ['#s-sys', '#s-mic', '#s-len']) {
+  $(id).addEventListener('input', e => { paintRange(e.target); syncSettingsLabels(); queueSave(); });
+}
+$('#s-norm').addEventListener('change', queueSave);
+$('#s-shrink').addEventListener('change', queueSave);
+$('#s-sgdb').addEventListener('input', queueSave);
+$('#s-auto').addEventListener('change', async e => {
+  try {
+    await invoke('set_autostart', { on: e.target.checked });
+    footNote(e.target.checked ? 'Starts with Windows' : 'Won’t start with Windows');
+  } catch (err) {
+    e.target.checked = !e.target.checked;
+    toast(`Couldn't change start with Windows: ${err}`, true);
+  }
+});
+function queueSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveSettings, 250); }
+async function saveSettings() {
+  if (!settings) return;
+  settings.system_volume = +$('#s-sys').value;
+  settings.mic_volume = +$('#s-mic').value;
+  settings.normalize = $('#s-norm').checked;
+  settings.shrink_av1 = $('#s-shrink').checked;
+  settings.clip_seconds = LENGTHS[+$('#s-len').value];
+  settings.steamgriddb_key = $('#s-sgdb').value.trim();
+  try {
+    const r = await invoke('save_settings', { settings });
+    footNote(r.notified ? 'Saved' : 'Saved · Afterlight isn’t running', !r.notified);
+    state.lib.recorder = { ...state.lib.recorder, hotkey: hotkeyLabel(settings.hotkey), clipSeconds: settings.clip_seconds };
+    renderStatus();
+  } catch (e) {
+    footNote(`Couldn't save: ${e}`, true);
+  }
+}
+let noteTimer = 0;
+function footNote(text, warn = false) {
+  const f = $('#settings-note');
+  f.className = 'saved' + (text ? (warn ? ' warn' : ' ok') : '');
+  f.textContent = text;
+  clearTimeout(noteTimer);
+  if (text && !warn) noteTimer = setTimeout(() => { f.textContent = ''; f.className = 'saved'; }, 2000);
+}
+
+// Hotkey picker: Windows virtual-key codes from KeyboardEvent.code.
+const MOD = { alt: 1, ctrl: 2, shift: 4, win: 8 };
+const VK_BY_CODE = {
+  Backspace: 0x08, Tab: 0x09, Enter: 0x0d, Pause: 0x13, Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, PrintScreen: 0x2c, Insert: 0x2d, Delete: 0x2e,
+  ScrollLock: 0x91, Backquote: 0xc0, Minus: 0xbd, Equal: 0xbb, NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d,
+  NumpadDecimal: 0x6e, NumpadDivide: 0x6f, BracketLeft: 0xdb, BracketRight: 0xdd, Backslash: 0xdc, Semicolon: 0xba,
+  Quote: 0xde, Comma: 0xbc, Period: 0xbe, Slash: 0xbf,
+};
+function vkFromCode(code) {
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(code))) return m[1].charCodeAt(0);
+  if ((m = /^Digit(\d)$/.exec(code))) return 0x30 + +m[1];
+  if ((m = /^F(\d+)$/.exec(code)) && +m[1] >= 1 && +m[1] <= 24) return 0x6f + +m[1];
+  if ((m = /^Numpad(\d)$/.exec(code))) return 0x60 + +m[1];
+  return VK_BY_CODE[code] ?? 0;
+}
+const VK_NAMES = { 0x08: 'Backspace', 0x09: 'Tab', 0x0d: 'Enter', 0x13: 'Pause', 0x20: 'Space', 0x21: 'Page Up', 0x22: 'Page Down', 0x23: 'End', 0x24: 'Home', 0x25: 'Left', 0x26: 'Up', 0x27: 'Right', 0x28: 'Down', 0x2c: 'Print Screen', 0x2d: 'Insert', 0x2e: 'Delete', 0x91: 'Scroll Lock', 0xc0: '`', 0xbd: '-', 0xbb: '=', 0x6a: 'Num *', 0x6b: 'Num +', 0x6d: 'Num -', 0x6e: 'Num .', 0x6f: 'Num /', 0xdb: '[', 0xdd: ']', 0xdc: '\\', 0xba: ';', 0xde: "'", 0xbc: ',', 0xbe: '.', 0xbf: '/' };
+function vkName(vk) {
+  if (vk >= 0x70 && vk <= 0x87) return 'F' + (vk - 0x6f);
+  if ((vk >= 0x30 && vk <= 0x39) || (vk >= 0x41 && vk <= 0x5a)) return String.fromCharCode(vk);
+  if (vk >= 0x60 && vk <= 0x69) return 'Num ' + (vk - 0x60);
+  return VK_NAMES[vk] ?? `Key 0x${vk.toString(16).toUpperCase()}`;
+}
+function hotkeyLabel(hk) {
+  if (!hk) return 'F7';
+  let s = '';
+  if (hk.mods & MOD.ctrl) s += 'Ctrl+';
+  if (hk.mods & MOD.alt) s += 'Alt+';
+  if (hk.mods & MOD.shift) s += 'Shift+';
+  if (hk.mods & MOD.win) s += 'Win+';
+  return s + vkName(hk.vk);
+}
+const hotkeyPicker = {
+  on: false,
+  start() { this.on = true; const b = $('#s-hotkey'); b.classList.add('listening'); b.textContent = 'Press a key…'; },
+  cancel() { if (!this.on) return; this.on = false; const b = $('#s-hotkey'); b.classList.remove('listening'); b.textContent = hotkeyLabel(settings?.hotkey); },
+  key(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') return this.cancel();
+    if (['Control', 'Alt', 'Shift', 'Meta', 'OS'].includes(e.key)) {
+      const mods = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win'].filter(Boolean);
+      $('#s-hotkey').textContent = mods.join('+') + '+…';
+      return;
+    }
+    const vk = vkFromCode(e.code);
+    if (!vk) return;
+    const mods = (e.ctrlKey ? MOD.ctrl : 0) | (e.altKey ? MOD.alt : 0) | (e.shiftKey ? MOD.shift : 0) | (e.metaKey ? MOD.win : 0);
+    settings.hotkey = { vk, mods };
+    this.on = false;
+    const b = $('#s-hotkey');
+    b.classList.remove('listening');
+    b.textContent = hotkeyLabel(settings.hotkey);
+    saveSettings();
+  },
+};
+$('#s-hotkey').addEventListener('click', () => (hotkeyPicker.on ? hotkeyPicker.cancel() : hotkeyPicker.start()));
+$('#s-hotkey').addEventListener('blur', () => hotkeyPicker.cancel());
+
+// ---------------------------------------------------------------- keyboard
+document.addEventListener('keydown', e => {
+  if (hotkeyPicker.on) return hotkeyPicker.key(e);
+  // Keep browser-ish keys from reloading or zooming the window.
+  if (e.key === 'F5' || (e.ctrlKey && ['r', 'R', 'p', 'P', 'f', 'F', 'u', 'U'].includes(e.key))) {
+    e.preventDefault();
+    if (e.ctrlKey && (e.key === 'f' || e.key === 'F') && topDialog() === undefined && page === 'clips') $('#search').focus();
+    return;
+  }
+  // Ctrl+1/2/3: Clips, Share, Settings
+  if (e.ctrlKey && ['1', '2', '3'].includes(e.key) && !topDialog()) { e.preventDefault(); showPage(PAGES[+e.key - 1]); return; }
+  if (!menu.hidden && e.key === 'Escape') return hideMenu();
+  const top = topDialog();
+  if (top) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDialog(top); return; }
+    const typing = e.target.matches('input[type=text], input[type=search], input[type=password]');
+    if (top === 'player' && !typing) {
+      if (e.key === ' ' || e.key === 'k') { e.preventDefault(); pv.paused ? pv.play() : pv.pause(); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); pv.currentTime = Math.max(0, pv.currentTime - 5); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); pv.currentTime = Math.min(pv.duration || 0, pv.currentTime + 5); }
+      else if (e.key === 'PageUp' || e.key === ',') player.step(-1);
+      else if (e.key === 'PageDown' || e.key === '.') player.step(1);
+      else if (e.key === 'F2') { e.preventDefault(); renameClip(player.stem); }
+      else if (e.key === 'Delete') deleteClip(player.stem);
+    } else if (top === 'crop' && !typing && e.key === ' ' && !e.target.closest('.handle')) {
+      e.preventDefault(); cv.paused ? crop.play() : cv.pause();
+    }
+    return;
+  }
+  if (e.target.matches('input, select')) {
+    if (e.key === 'Escape' && e.target.id === 'search') { e.target.value = ''; state.query = ''; render(); e.target.blur(); }
+    return;
+  }
+  if (page === 'clips' && state.view === 'clips') {
+    const c = clipBy(state.selected);
+    if (e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) { e.preventDefault(); return goHome(); }
+    if (!c) return;
+    if (e.key === 'F2') { e.preventDefault(); renameClip(c.stem); }
+    else if (e.key === 'Delete') deleteClip(c.stem);
+    else if (e.key === 'Enter') { e.preventDefault(); openPlayer(c.stem); }
+    else if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) run(invoke('copy_file', { path: c.path }), 'Copied');
+  }
+});
+
+// Re-read the folder when the window comes back to the front (new clips saved meanwhile).
+window.addEventListener('focus', () => { if (page === 'clips' && !topDialog()) loadLibrary(); });
+setInterval(() => { if (page === 'clips' && document.visibilityState === 'visible' && !topDialog()) loadLibrary(); }, 8000);
+
+// ---------------------------------------------------------------- start
+// After share.js has loaded too.
+window.addEventListener('DOMContentLoaded', async () => {
+  const view = await invoke('initial_view').catch(() => 'clips');
+  showPage(view);
+  await loadLibrary();
+  if (TAURI) TAURI.event.listen('library-changed', () => { if (page === 'clips' && !topDialog()) loadLibrary(); });
+  if (TAURI) TAURI.event.listen('show-view', ev => { for (const d of dialogs) if (!$('#' + d).hidden) closeDialog(d); showPage(ev.payload); });
+  if (window.MockApi?.autostart) window.MockApi.autostart({ crop, openGame, openPlayer, openCrop, showMenu, clipMenuItems, clipBy, select, state, render });
+});
