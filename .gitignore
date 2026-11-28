@@ -1,0 +1,34 @@
+# Rust build output (root, ui/, screenshare/host/ ...)
+target/
+**/target/
+*.pdb
+
+# Tauri generated schemas
+**/gen/
+
+# Node
+**/node_modules/
+
+# Secrets / env files (keep the examples)
+.env
+*.env
+.env.*
+!**/.env.example
+
+# Logs
+*.log
+log.txt
+
+# Local backups and patch scratch
+update/
+
+# Editor / OS junk
+.vs/
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Cargo.lock is intentionally committed (these are applications).

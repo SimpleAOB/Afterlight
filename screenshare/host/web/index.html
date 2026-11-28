@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScreenShare</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="title">
+      <h1>ScreenShare</h1>
+      <span id="pill" class="pill">OFFLINE</span>
+      <span id="uptime" class="muted"></span>
+    </div>
+    <button id="goLive" class="primary big">Go live</button>
+  </header>
+
+  <div id="banner" class="banner hidden"></div>
+
+  <section>
+    <h2>Share link</h2>
+    <div class="row">
+      <input id="link" readonly placeholder="Set the server under Connection first">
+      <button id="copy">Copy</button>
+    </div>
+    <p class="hint">Anyone with this link can watch. <a href="#" id="newPass">Make a new link</a> to lock out everyone who has the old one.</p>
+  </section>
+
+  <section>
+    <h2>Viewers <span id="viewerCount" class="muted"></span></h2>
+    <div id="viewers" class="viewers"><p class="muted empty">Nobody is watching yet.</p></div>
+  </section>
+
+  <section>
+    <h2>Quality</h2>
+    <div id="encoder" class="encoder muted hidden"></div>
+    <label class="field">Resolution
+      <select id="height"></select>
+    </label>
+    <div class="field">Frame rate
+      <div class="seg" id="fps">
+        <button data-v="30">30 fps</button>
+        <button data-v="60">60 fps</button>
+      </div>
+    </div>
+    <label class="field">Bitrate <span id="bitrateLabel" class="value"></span>
+      <input id="bitrate" type="range" min="1000" max="30000" step="500">
+      <span id="bitrateHint" class="hint"></span>
+    </label>
+    <label class="field">Encoder
+      <select id="quality">
+        <option value="0">Fastest (lowest delay)</option>
+        <option value="50">Balanced</option>
+        <option value="100">Best quality</option>
+      </select>
+    </label>
+    <label class="field">Keyframes
+      <select id="keyframe">
+        <option value="0">Auto (when a viewer needs one)</option>
+        <option value="1">Every 1 s</option>
+        <option value="2">Every 2 s</option>
+        <option value="4">Every 4 s</option>
+      </select>
+      <span class="hint">Auto keeps quality highest. Set an interval if viewers see smearing after packet loss.</span>
+    </label>
+    <label class="field">Monitor
+      <select id="monitor"></select>
+    </label>
+    <div class="field inline">
+      <label class="check"><input type="checkbox" id="audio"> Share system audio</label>
+      <select id="audioKbps">
+        <option value="64">64 kbps</option>
+        <option value="96">96 kbps</option>
+        <option value="128">128 kbps</option>
+        <option value="192">192 kbps</option>
+      </select>
+    </div>
+  </section>
+
+  <details id="connection">
+    <summary>Connection</summary>
+    <label class="field">Server
+      <input id="server" placeholder="https://live.example.com" spellcheck="false">
+    </label>
+    <label class="field">Host token
+      <input id="token" type="password" placeholder="HOST_TOKEN from the server's .env" spellcheck="false">
+    </label>
+    <label class="field">Room name
+      <input id="room" maxlength="40" spellcheck="false">
+    </label>
+    <label class="field">Most viewers
+      <input id="maxViewers" type="number" min="1" max="20">
+    </label>
+    <label class="field">UDP port
+      <input id="udpPort" type="number" min="0" max="65535">
+      <span class="hint">0 picks a free port. If a viewer can't connect, set a fixed port and forward it (UDP) on your router.</span>
+    </label>
+    <p id="netInfo" class="hint"></p>
+  </details>
+
+  <script src="app.js"></script>
+</body>
+</html>

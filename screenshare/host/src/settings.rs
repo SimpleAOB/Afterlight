@@ -1,0 +1,128 @@
+//! Screen share settings, saved as JSON in %LOCALAPPDATA%\ScreenShare\settings.json.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// The signaling site on the droplet, e.g. "https://live.example.com".
+    pub server: String,
+    /// HOST_TOKEN from the droplet's .env. Lets this PC open a room.
+    pub host_token: String,
+    /// Room name in the link (letters, digits, - and _).
+    pub room: String,
+    /// Room password. It goes in the link, so anyone with the link can watch.
+    pub password: String,
+
+    /// Output height in pixels; 0 = monitor's own resolution.
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    /// NVENC speed/quality trade-off: 0 = fastest (lowest latency) .. 100 = best quality.
+    pub quality: u32,
+    /// Seconds between periodic keyframes (0 = only when a viewer needs one).
+    pub keyframe_secs: u32,
+    pub audio: bool,
+    pub audio_kbps: u32,
+
+    /// Which monitor to share (0 = primary, then in Windows' order).
+    pub monitor: u32,
+    pub max_viewers: u32,
+    /// UDP port for viewers' traffic; 0 = pick a free one. Set a fixed port
+    /// and forward it on your router if some viewers can't connect.
+    pub udp_port: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            server: String::new(),
+            host_token: String::new(),
+            room: "live".into(),
+            password: random_password(),
+            height: 1080,
+            fps: 60,
+            bitrate_kbps: 8000,
+            quality: 0,
+            keyframe_secs: 0,
+            audio: true,
+            audio_kbps: 128,
+            monitor: 0,
+            max_viewers: 10,
+            udp_port: 0,
+        }
+    }
+}
+
+pub const RESOLUTIONS: &[u32] = &[0, 1440, 1080, 900, 720, 540];
+
+impl Settings {
+    fn path() -> std::path::PathBuf {
+        crate::log::data_dir().join("settings.json")
+    }
+
+    pub fn load() -> Settings {
+        let mut s: Settings = std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        s.sanitize();
+        s
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let _ = std::fs::create_dir_all(crate::log::data_dir());
+        std::fs::write(Self::path(), serde_json::to_string_pretty(self).unwrap())
+    }
+
+    pub fn sanitize(&mut self) {
+        self.server = self.server.trim().trim_end_matches('/').to_string();
+        self.room = self.room.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
+        if self.room.is_empty() {
+            self.room = "live".into();
+        }
+        self.password = self.password.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+        if self.password.len() < 4 {
+            self.password = random_password();
+        }
+        if !RESOLUTIONS.contains(&self.height) {
+            self.height = 1080;
+        }
+        self.fps = if self.fps <= 30 { 30 } else { 60 };
+        self.bitrate_kbps = self.bitrate_kbps.clamp(500, 50_000);
+        self.quality = self.quality.min(100);
+        self.keyframe_secs = self.keyframe_secs.min(30);
+        self.audio_kbps = self.audio_kbps.clamp(32, 320);
+        self.max_viewers = self.max_viewers.clamp(1, 20);
+    }
+
+    /// The link viewers open. The password is after '#', so it is never sent
+    /// to (or logged by) the web server; the page reads it locally.
+    pub fn share_link(&self) -> String {
+        if self.server.is_empty() {
+            return String::new();
+        }
+        format!("{}/watch/{}#{}", self.server, self.room, self.password)
+    }
+
+    /// wss://host/ws for https://host, ws:// for http://.
+    pub fn ws_url(&self) -> Option<String> {
+        let s = &self.server;
+        if let Some(rest) = s.strip_prefix("https://") {
+            Some(format!("wss://{rest}/ws"))
+        } else if let Some(rest) = s.strip_prefix("http://") {
+            Some(format!("ws://{rest}/ws"))
+        } else if !s.is_empty() && !s.contains("://") {
+            Some(format!("wss://{s}/ws"))
+        } else {
+            None
+        }
+    }
+}
+
+pub fn random_password() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut bytes = [0u8; 12];
+    let _ = getrandom::fill(&mut bytes);
+    bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+}

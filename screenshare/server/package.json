@@ -1,0 +1,9 @@
+{
+  "name": "screenshare-signal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Signaling server and viewer page for ScreenShare.exe (WebRTC handshake only, no media)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ws": "8.23.0" }
+}

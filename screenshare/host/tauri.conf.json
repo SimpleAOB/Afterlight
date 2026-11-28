@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ScreenShare",
+  "version": "0.1.0",
+  "identifier": "com.screenclipsrecorder.screenshare",
+  "build": {
+    "frontendDist": "web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "ScreenShare",
+        "width": 480,
+        "height": 760,
+        "minWidth": 400,
+        "minHeight": 520,
+        "center": true,
+        "visible": true,
+        "backgroundColor": "#121316"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.ico", "icons/32x32.png", "icons/128x128.png", "icons/icon.png"]
+  }
+}

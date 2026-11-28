@@ -1,0 +1,497 @@
+//! Screen Clips Recorder: an always-on instant replay recorder for Windows.
+//! Lives in the tray. F7 saves the last 30 seconds to
+//! %USERPROFILE%\Videos\ScreenClips as an MP4 (video + system audio + mic).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[macro_use]
+mod log;
+mod audio;
+mod mixer;
+mod capture;
+mod clip_writer;
+mod clock;
+mod config;
+mod d3d;
+mod game_tag;
+mod loudness;
+mod mf;
+mod replay;
+mod shrink;
+mod sidecar;
+mod user_settings;
+mod video;
+mod video_encoder;
+
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
+
+use windows::core::{w, Result, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Media::MediaFoundation::{MFShutdown, MFStartup, MFSTARTUP_FULL, MF_VERSION};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use replay::{ReplayBuffer, Track};
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_CLIP_DONE: u32 = WM_APP + 2;
+const HOTKEY_ID: i32 = 1;
+const ID_SAVE: usize = 100;
+const ID_OPEN: usize = 101;
+const ID_EXIT: usize = 102;
+const ID_HISTORY: usize = 103;
+const ID_SETTINGS: usize = 104;
+
+struct Recorder {
+    buf: Arc<ReplayBuffer>,
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+    saving: Arc<AtomicBool>,
+    status: String,
+}
+
+static RECORDER: OnceLock<std::sync::Mutex<Option<Recorder>>> = OnceLock::new();
+static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+
+fn recorder() -> &'static std::sync::Mutex<Option<Recorder>> {
+    RECORDER.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn start_recorder() -> std::result::Result<Recorder, String> {
+    let buf = ReplayBuffer::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stats = Arc::new(video::VideoStats::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut threads = Vec::new();
+    {
+        let (b, s, st) = (buf.clone(), stop.clone(), stats.clone());
+        threads.push(std::thread::Builder::new().name("video".into()).spawn(move || video::run(b, s, st, tx)).unwrap());
+    }
+    let status = match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            stop.store(true, Ordering::Relaxed);
+            return Err(e);
+        }
+        Err(_) => {
+            stop.store(true, Ordering::Relaxed);
+            return Err("Video pipeline did not start within 15 s".into());
+        }
+    };
+    let mix = audio::MixTrack::new(&buf);
+    for (track, name) in [(Track::SystemAudio, "audio-system"), (Track::Mic, "audio-mic")] {
+        let (b, s, m) = (buf.clone(), stop.clone(), mix.clone());
+        threads.push(std::thread::Builder::new().name(name.into()).spawn(move || audio::run(track, b, s, m)).unwrap());
+    }
+    log!("Recorder running: {status}");
+    Ok(Recorder { buf, stop, threads, saving: Arc::new(AtomicBool::new(false)), status })
+}
+
+fn save_clip() {
+    let guard = recorder().lock().unwrap();
+    let Some(rec) = guard.as_ref() else { return };
+    if rec.saving.swap(true, Ordering::AcqRel) {
+        return; // a save is already running
+    }
+    // Which app was in front when F7 was pressed (a few cheap calls, no injection).
+    let fg = game_tag::capture_foreground();
+    let snap = rec.buf.snapshot();
+    let saving = rec.saving.clone();
+    std::thread::Builder::new()
+        .name("clip-writer".into())
+        .spawn(move || {
+            let path = clip_writer::new_clip_path();
+            let t0 = std::time::Instant::now();
+            let msg = match clip_writer::write_clip(&snap, &path) {
+                Ok(secs) => {
+                    log!("Saved {:.1} s clip to {} in {} ms", secs, path.display(), t0.elapsed().as_millis());
+                    let game = write_sidecar(&path, &snap, secs, &fg);
+                    shrink::enqueue(&path);
+                    Ok(format!("Saved {:.0} s clip of {}: {}", secs, game, path.file_name().unwrap_or_default().to_string_lossy()))
+                }
+                Err(e) => {
+                    log!("Clip save failed: {e}");
+                    Err(format!("Couldn't save clip: {e}"))
+                }
+            };
+            saving.store(false, Ordering::Release);
+            let boxed = Box::into_raw(Box::new(msg));
+            unsafe {
+                let hwnd = HWND(HWND_RAW.load(Ordering::Relaxed) as *mut _);
+                if PostMessageW(Some(hwnd), WM_CLIP_DONE, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+                    drop(Box::from_raw(boxed));
+                }
+            }
+        })
+        .unwrap();
+}
+
+/// Writes Clip_....json next to the clip with the game and format. Returns the game name.
+fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg: &game_tag::Foreground) -> String {
+    let info = game_tag::resolve(fg);
+    let v = snap.video.as_ref();
+    let meta = sidecar::ClipMeta {
+        game: info.name.clone(),
+        exe: info.exe,
+        steam_appid: info.steam_appid,
+        duration: secs,
+        width: v.map(|v| v.width).unwrap_or(0),
+        height: v.map(|v| v.height).unwrap_or(0),
+        fps: v.map(|v| v.fps).unwrap_or(0),
+        cropped_from: None,
+        recorded: None,
+        extra: Default::default(),
+    };
+    if let Err(e) = sidecar::write(path, &meta) {
+        log!("Couldn't write clip info: {e}");
+    }
+    info.name
+}
+
+/// Opens the Clip History window (ScreenClipsUI.exe, the Tauri web UI in ui/)
+/// as its own process, so the recorder pays nothing for it while it is closed.
+fn open_history(settings: bool) {
+    let ui = std::env::current_exe().unwrap_or_default().with_file_name("ScreenClipsUI.exe");
+    let mut cmd = std::process::Command::new(&ui);
+    if settings {
+        cmd.arg("--settings");
+    }
+    if let Err(e) = cmd.spawn() {
+        log!("Couldn't open Clip History ({}): {e}", ui.display());
+        if let Some(h) = std::num::NonZeroIsize::new(HWND_RAW.load(Ordering::Relaxed)) {
+            notify(
+                HWND(h.get() as *mut _),
+                "Clip History not found",
+                "Build it with: cargo build --release -p screen-clips-ui",
+                true,
+            );
+        }
+    }
+}
+
+fn hotkey_label() -> String {
+    user_settings::current().hotkey.label()
+}
+
+fn register_hotkey(hwnd: HWND, hk: user_settings::Hotkey) -> bool {
+    unsafe { RegisterHotKey(Some(hwnd), HOTKEY_ID, HOT_KEY_MODIFIERS(hk.mods) | MOD_NOREPEAT, hk.vk).is_ok() }
+}
+
+/// settings.json changed (the Settings window saved it): apply it live.
+fn reload_settings(hwnd: HWND) {
+    let old = user_settings::current();
+    let new = user_settings::UserSettings::load();
+    log!(
+        "Settings: system {}%, mic {}%, normalize {} to {} LUFS, hotkey {}, clip length {} s",
+        new.system_volume, new.mic_volume, new.normalize, new.target_lufs, new.hotkey.label(), new.clip_seconds
+    );
+    let hk_changed = new.hotkey != old.hotkey;
+    let len_changed = new.clip_seconds != old.clip_seconds;
+    let hk = new.hotkey;
+    user_settings::apply(new);
+    if hk_changed {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+        }
+        if register_hotkey(hwnd, hk) {
+            notify(hwnd, "Hotkey changed", &format!("Press {} to save the last {} s.", hk.label(), user_settings::clip_seconds()), false);
+        } else {
+            log!("Hotkey {} is taken; keeping {}", hk.label(), old.hotkey.label());
+            let mut back = user_settings::current();
+            back.hotkey = old.hotkey;
+            user_settings::apply(back);
+            let _ = register_hotkey(hwnd, old.hotkey);
+            notify(hwnd, "Hotkey unavailable", &format!("{} is used by another app. Still using {}.", hk.label(), old.hotkey.label()), true);
+        }
+    }
+    if hk_changed || len_changed {
+        unsafe {
+            let nid = tray_data(hwnd);
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+}
+
+fn stop_recorder() {
+    if let Some(rec) = recorder().lock().unwrap().take() {
+        rec.stop.store(true, Ordering::Relaxed);
+        for t in rec.threads {
+            let _ = t.join();
+        }
+    }
+}
+
+fn open_clips_folder() {
+    let dir = clip_writer::clips_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(dir.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+fn copy_wide(dst: &mut [u16], s: &str) {
+    let v: Vec<u16> = s.encode_utf16().take(dst.len() - 1).collect();
+    dst[..v.len()].copy_from_slice(&v);
+    dst[v.len()] = 0;
+}
+
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        ..Default::default()
+    };
+    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    nid.uCallbackMessage = WM_TRAY;
+    nid.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
+    copy_wide(&mut nid.szTip, &format!("Screen Clips Recorder ({} saves last {} s)", hotkey_label(), user_settings::clip_seconds()));
+    nid
+}
+
+fn add_tray(hwnd: HWND) {
+    unsafe {
+        let nid = tray_data(hwnd);
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn notify(hwnd: HWND, title: &str, text: &str, error: bool) {
+    unsafe {
+        let mut nid = tray_data(hwnd);
+        nid.uFlags = NIF_INFO;
+        copy_wide(&mut nid.szInfoTitle, title);
+        copy_wide(&mut nid.szInfo, text);
+        nid.dwInfoFlags = if error { NIIF_ERROR } else { NIIF_INFO | NIIF_NOSOUND };
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+fn show_menu(hwnd: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let save = HSTRING::from(format!("Save last {} s\t{}", user_settings::clip_seconds(), hotkey_label()));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SAVE, &save);
+        let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, ID_HISTORY, w!("Clip history"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open clips folder"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None);
+        let _ = DestroyMenu(menu);
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_HOTKEY if wp.0 as i32 == HOTKEY_ID => {
+                save_clip();
+                LRESULT(0)
+            }
+            WM_TRAY => {
+                match (lp.0 as u32) & 0xFFFF {
+                    WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                    WM_LBUTTONDBLCLK => open_history(false),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_COMMAND => {
+                match wp.0 & 0xFFFF {
+                    ID_SAVE => save_clip(),
+                    ID_OPEN => open_clips_folder(),
+                    ID_HISTORY => open_history(false),
+                    ID_SETTINGS => open_history(true),
+                    ID_EXIT => {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_CLIP_DONE => {
+                let msg = Box::from_raw(lp.0 as *mut std::result::Result<String, String>);
+                match *msg {
+                    Ok(text) => {
+                        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
+                        notify(hwnd, "Clip saved", &text, false);
+                    }
+                    Err(text) => notify(hwnd, "Clip not saved", &text, true),
+                }
+                LRESULT(0)
+            }
+            user_settings::WM_RELOAD_SETTINGS => {
+                reload_settings(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+                let nid = tray_data(hwnd);
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            m if Some(&m) == TASKBAR_CREATED.get() => {
+                add_tray(hwnd); // Explorer restarted: put the icon back.
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+fn cpu_time_100ns() -> i64 {
+    use windows::Win32::System::Threading::GetProcessTimes;
+    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe {
+        let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
+    }
+    let f = |t: FILETIME| ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64;
+    f(k) + f(u)
+}
+
+fn self_test(secs: u64) -> i32 {
+    let cpu0 = cpu_time_100ns();
+    let t0 = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_secs(secs));
+    let wall = t0.elapsed().as_secs_f64();
+    let cpu = (cpu_time_100ns() - cpu0) as f64 / 1e7;
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+    let guard = recorder().lock().unwrap();
+    let Some(rec) = guard.as_ref() else { return 2 };
+    let snap = rec.buf.snapshot();
+    let count = |t: Track| snap.packets.iter().filter(|p| p.track == t).count();
+    log!(
+        "TEST: {wall:.1} s, CPU {:.2}% of whole machine ({:.1}% of one core), buffer {:.1} MB, packets video {} mix {} system-audio {} mic {}",
+        cpu / wall / cores * 100.0,
+        cpu / wall * 100.0,
+        rec.buf.memory_bytes() as f64 / 1e6,
+        count(Track::Video),
+        count(Track::Mix),
+        count(Track::SystemAudio),
+        count(Track::Mic)
+    );
+    let path = clip_writer::new_clip_path();
+    let t1 = std::time::Instant::now();
+    match clip_writer::write_clip(&snap, &path) {
+        Ok(d) => {
+            log!("TEST: saved {d:.1} s clip to {} in {} ms", path.display(), t1.elapsed().as_millis());
+            let game = write_sidecar(&path, &snap, d, &game_tag::capture_foreground());
+            log!("TEST: tagged clip as \"{game}\"");
+            0
+        }
+        Err(e) => {
+            log!("TEST: clip save failed: {e}");
+            1
+        }
+    }
+}
+
+fn error_box(text: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!("Screen Clips Recorder"), MB_OK | MB_ICONERROR);
+    }
+}
+
+fn main() -> Result<()> {
+    log::init();
+    user_settings::apply(user_settings::UserSettings::load());
+    // Old shortcuts that start "ScreenClipsRecorder.exe --history" open the new window.
+    if std::env::args().any(|a| a == "--history") {
+        open_history(std::env::args().any(|a| a == "--settings"));
+        return Ok(());
+    }
+    log!("Screen Clips Recorder {} starting", env!("CARGO_PKG_VERSION"));
+    // Clip info now lives in one clips.json in AppData: tidy up older .json files in the clips folder.
+    std::thread::spawn(|| {
+        let n = sidecar::migrate(&clip_writer::clips_dir());
+        if n > 0 {
+            log!("Moved {n} clip info files into {}", sidecar::store_path().display());
+        }
+    });
+    unsafe {
+        // One instance only.
+        let _mutex = CreateMutexW(None, true, w!("Local\\ScreenClipsRecorder.SingleInstance"))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            error_box("Screen Clips Recorder is already running (look for it in the tray).");
+            return Ok(());
+        }
+
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        d3d::raise_gpu_scheduling_priority();
+
+        match start_recorder() {
+            Ok(r) => *recorder().lock().unwrap() = Some(r),
+            Err(e) => {
+                log!("Startup failed: {e}");
+                error_box(&format!("Couldn't start recording:\n\n{e}\n\nDetails are in {}", log::app_data_dir().join("log.txt").display()));
+                let _ = MFShutdown();
+                return Ok(());
+            }
+        }
+
+        // `--test-clip <seconds>`: record for that long, save one clip, log
+        // stats and exit. Used to verify a build without pressing the hotkey.
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(i) = args.iter().position(|a| a == "--test-clip") {
+            let secs: u64 = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(35);
+            let code = self_test(secs);
+            stop_recorder();
+            let _ = MFShutdown();
+            std::process::exit(code);
+        }
+
+        // Re-encodes saved clips to AV1 on the GPU in the background (smaller files).
+        shrink::start();
+
+        let hinst = GetModuleHandleW(None)?;
+        let class = user_settings::TRAY_CLASS;
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
+        RegisterClassW(&wc);
+        let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class,
+            w!("Screen Clips Recorder"),
+            WINDOW_STYLE::default(),
+            0, 0, 0, 0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )?;
+        HWND_RAW.store(hwnd.0 as isize, Ordering::Relaxed);
+        add_tray(hwnd);
+
+        if !register_hotkey(hwnd, user_settings::current().hotkey) {
+            log!("Hotkey {} is taken by another app", hotkey_label());
+            notify(hwnd, "Hotkey unavailable", &format!("{} is used by another app. Use the tray menu to save clips, or pick another key in Settings.", hotkey_label()), true);
+        } else {
+            let status = recorder().lock().unwrap().as_ref().map(|r| r.status.clone()).unwrap_or_default();
+            notify(hwnd, "Replay buffer on", &format!("Press {} to save the last {} s.\n{status}", hotkey_label(), user_settings::clip_seconds()), false);
+        }
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        log!("Shutting down");
+        stop_recorder();
+        let _ = MFShutdown();
+    }
+    Ok(())
+}

@@ -1,0 +1,116 @@
+# Screen Clips Recorder
+
+An always-on instant replay recorder for Windows 11, built to stay out of your games' way.
+It sits in the tray. Press **F7** and the last 30 seconds are saved to
+`%USERPROFILE%\Videos\ScreenClips` as an MP4 with video and one audio track: your system sound and mic mixed together. Set
+`SEPARATE_AUDIO_TRACKS` in `config.rs` to also get them as separate tracks.
+
+## Why it's light
+
+- **Capture:** Windows.Graphics.Capture (the same API Discord uses). Nothing is injected
+  into games, so it's safe with anti-cheat.
+- **No CPU copies of frames:** the captured frame is a GPU texture. The GPU's video engine
+  converts it to NV12, and NVENC (via NVIDIA's Media Foundation encoder) compresses it.
+- **Fixed 60 fps pacing, drop instead of block:** if the encoder is busy, a frame is skipped.
+  The game never waits on the recorder.
+- **Replay buffer of compressed packets in RAM** (about 100 MB for 30 s at 1440p). Saving a
+  clip is a remux with no re-encode, so it takes well under a second.
+- Audio: WASAPI loopback and mic, 48 kHz AAC, kept in sync on one clock.
+
+## Clip history
+
+Double-click the tray icon (or pick **Clip history** in its menu) to browse your clips.
+It opens on a "Pick a game" screen of poster tiles. Pick one to see that game's clips,
+sortable by date, game, length or size. Right-click a clip to play, crop, rename (F2),
+copy the file (paste it into Discord or a folder), copy its path, show it in Explorer, or
+delete it (it goes to the Recycle Bin).
+
+**Play** opens the clip in the window, with sound (Space plays/pauses, arrows seek 5 s,
+Page Up/Down for the previous/next clip); "Open in default player" is still in the menu.
+**Crop** shows a timeline of frames: drag the start/end handles (the video follows) or click
+the timeline to scrub, and play the selection to check it. It trims without re-encoding, so
+it is instant and lossless; the start snaps to a keyframe (every 1 s).
+
+**Rename** (F2) renames the file itself. The clip keeps its game and recording date, and
+the card shows the new name.
+
+The window is its own program, `ScreenClipsUI.exe` (Tauri: Rust plus a web UI in `ui/web`),
+so the recorder costs nothing extra while it is closed. Build it with
+`cargo build --release -p screen-clips-ui`; it lands next to `ScreenClipsRecorder.exe`.
+
+**Smaller clips:** after each save the recorder re-encodes the clip to AV1 on the GPU's own
+encoder (RTX 40 series), at background priority, and keeps the original only if that fails.
+About half the size. Turn it off under Settings > Shrink saved clips.
+
+**Game tags:** when you press F7 the recorder notes which app is in front (it only asks
+Windows for the foreground window's process, nothing is injected) and stores
+the game name, length and resolution in `%LOCALAPPDATA%\ScreenClipsRecorder\clips.json`
+(one file for all clips; older `.json` files next to clips are moved into it).
+Clips saved before this show up as "Untagged". Right-click a game tile to rename it.
+
+**Posters:** taken from Steam's own library art on this PC when the game is from Steam.
+For other games, add a free [SteamGridDB](https://www.steamgriddb.com/profile/preferences/api)
+API key under Settings and each poster is downloaded once and cached. Or right-click a
+tile and choose your own image.
+
+Cached thumbnails, posters and window settings live in `%LOCALAPPDATA%\ScreenClipsRecorder`.
+
+## Settings
+
+Tray menu > **Settings…** (or Settings in Clip History):
+
+- **System audio / Microphone volume**, 0 to 400%. Over 100% boosts a quiet source.
+- **Make saved clips the same loudness** (on by default, -14 LUFS). When a clip is saved its
+  mixed audio is measured (ITU-R BS.1770 integrated loudness), given one gain for the whole
+  clip, and passed through a look-ahead limiter that keeps peaks under about -1 dBTP. It is
+  done from PCM kept alongside the replay buffer (~12 MB) and re-encoded once, so it costs a
+  few milliseconds per save and nothing while recording.
+- **Clip length**, 5 s to 2 min (30 s by default). The replay buffer lives in RAM, so the
+  window shows roughly how much a length needs at your screen size (about 120 MB for 30 s
+  at 1440p, about 1 GB for 2 min at 4K). A longer setting fills up from the moment it's saved.
+- **Save clip hotkey** (F7 by default). Click it and press the new key or combination.
+- **Start with Windows** (adds the app to your sign-in startup list).
+
+They are saved in `%LOCALAPPDATA%\ScreenClipsRecorder\settings.json` and the running tray app
+picks them up right away.
+
+## Build
+
+Requires Rust (MSVC toolchain) on Windows 10 1903+ / Windows 11.
+
+```
+cargo build --release
+target\release\ScreenClipsRecorder.exe
+```
+
+Self-test without the hotkey (records 35 s, saves one clip, writes stats to the log, exits):
+
+```
+target\release\ScreenClipsRecorder.exe --test-clip 35
+```
+
+Log: `%LOCALAPPDATA%\ScreenClipsRecorder\log.txt`
+
+## Other settings
+
+Clip length, FPS and bitrate are still in `src/config.rs`.
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `capture.rs` | WGC monitor capture into a GPU texture |
+| `video.rs` | 60 fps pacing, GPU BGRA to NV12, feeds the encoder |
+| `video_encoder.rs` | Hardware H.264 encoder (NVENC) through Media Foundation |
+| `audio.rs` | System audio and mic capture, AAC encoding |
+| `mixer.rs` | Mixes system audio and mic into the first audio track |
+| `replay.rs` | The 30 s ring buffer of compressed packets |
+| `clip_writer.rs` | Remuxes a buffer snapshot to MP4 |
+| `game_tag.rs` | Finds the foreground game when a clip is saved |
+| `sidecar.rs` | The JSON info file saved next to each clip |
+| `ui/` | The Clip History and Settings window (Tauri web UI): game picker, clip grid, player, crop |
+| `shrink.rs` | Background AV1 re-encode of saved clips (NVENC) |
+| `sidecar.rs` | clips.json: game, length and resolution of each clip |
+| `user_settings.rs` | Volumes, loudness target, hotkey, start with Windows |
+| `loudness.rs` | LUFS measurement, normalization and peak limiter for saved clips |
+| `main.rs` | Tray icon, hotkey, startup |

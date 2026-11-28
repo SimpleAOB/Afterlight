@@ -1,0 +1,67 @@
+# Docker Swarm stack for the screen share signaling site.
+# Paste into your Swarm panel (or: docker stack deploy -c stack.yml screenshare)
+# and set these environment variables in the panel:
+#   HOST_TOKEN   random string, also entered in ScreenShare.exe (openssl rand -hex 24)
+#   TURN_SECRET  another random string
+#   TURN_HOST    the public domain or IP viewers use to reach this server
+#   PUBLIC_IP    the node's public IPv4 address
+# Point your domain at the "signal" service on port 8080 in the panel's
+# reverse proxy (it must allow WebSocket upgrades on /ws).
+version: "3.8"
+
+services:
+  signal:
+    image: ghcr.io/simpleaob/screenshare-signal:latest
+    environment:
+      HOST_TOKEN: ${HOST_TOKEN}
+      TURN_SECRET: ${TURN_SECRET}
+      TURN_HOST: ${TURN_HOST}
+      MAX_VIEWERS: ${MAX_VIEWERS:-10}
+    ports:
+      - target: 8080
+        published: 8080
+        protocol: tcp
+    deploy:
+      replicas: 1 # rooms live in memory: keep exactly one replica
+      restart_policy:
+        condition: any
+
+  # TURN relay for viewers who can't connect directly. Uses the node's own
+  # network (Swarm's ingress mesh would break UDP relaying).
+  coturn:
+    image: coturn/coturn:4
+    networks: [hostnet]
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${TURN_HOST}
+      - --external-ip=${PUBLIC_IP}
+      - --min-port=49160
+      - --max-port=49260
+      - --no-tls
+      - --no-multicast-peers
+      - --total-quota=40
+      - --stale-nonce=600
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=::1
+      - --denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+      - --denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+
+networks:
+  hostnet:
+    external: true
+    name: host

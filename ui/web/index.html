@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clip History</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="crumbs">
+      <button class="icon-btn" id="back" aria-label="Back to games" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+      </button>
+      <h1 id="title">Clip History</h1>
+      <span class="sub" id="subtitle"></span>
+    </div>
+    <div class="tools" id="tools">
+      <div class="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+        <input id="search" type="search" placeholder="Search clips" aria-label="Search clips" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="sort" id="sortbox" hidden>
+        <div class="seg" role="group" aria-label="Sort by">
+          <button data-sort="Date" class="on">Date</button>
+          <button data-sort="Game">Game</button>
+          <button data-sort="Length">Length</button>
+          <button data-sort="Size">Size</button>
+        </div>
+        <button class="icon-btn" id="dir" aria-label="Sort direction" title="Newest first">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+        </button>
+      </div>
+      <button class="btn ghost" id="open-settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        Settings
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="games-view" class="view">
+      <div class="games" id="games"></div>
+    </section>
+    <section id="clips-view" class="view" hidden>
+      <div class="clips" id="clips"></div>
+      <div class="empty" id="clips-empty" hidden>No clips match.</div>
+    </section>
+  </main>
+
+  <footer class="statusbar" id="statusbar"></footer>
+</div>
+
+<!-- Right-click menu -->
+<div class="menu" id="menu" role="menu" hidden></div>
+
+<!-- Player -->
+<div class="overlay" id="player" hidden>
+  <div class="dialog player-dialog" role="dialog" aria-modal="true" aria-labelledby="player-title">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title" id="player-title"></div>
+        <div class="dialog-sub" id="player-sub"></div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="stage">
+      <video id="player-video" preload="metadata"></video>
+      <button class="nav prev" id="player-prev" aria-label="Previous clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <button class="nav next" id="player-next" aria-label="Next clip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+    </div>
+    <div class="transport" id="player-transport">
+      <button class="icon-btn play" id="pp" aria-label="Play or pause">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M8 5v14M16 5v14"/></svg>
+      </button>
+      <span class="time" id="t-cur">0:00</span>
+      <div class="scrub" id="scrub"><div class="scrub-fill" id="scrub-fill"></div><div class="scrub-knob" id="scrub-knob"></div></div>
+      <span class="time" id="t-dur">0:00</span>
+      <div class="vol">
+        <button class="icon-btn" id="mute" aria-label="Mute">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" class="fill"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11" class="waves"/></svg>
+        </button>
+        <input type="range" id="volume" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn" data-act="crop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg>Crop</button>
+      <button class="btn" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Copy file</button>
+      <button class="btn" data-act="folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Show in folder</button>
+      <span class="grow"></span>
+      <button class="btn danger" data-act="delete"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Crop -->
+<div class="overlay" id="crop" hidden>
+  <div class="dialog crop-dialog" role="dialog" aria-modal="true" aria-labelledby="crop-title">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title" id="crop-title">Crop clip</div>
+        <div class="dialog-sub" id="crop-sub"></div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="stage"><video id="crop-video" preload="auto"></video></div>
+    <div class="timeline" id="timeline">
+      <div class="strip" id="strip"></div>
+      <div class="keys" id="keys"></div>
+      <div class="dim left" id="dim-l"></div>
+      <div class="dim right" id="dim-r"></div>
+      <div class="range" id="range"></div>
+      <button class="handle start" id="h-start" aria-label="Start of crop"><span></span></button>
+      <button class="handle end" id="h-end" aria-label="End of crop"><span></span></button>
+      <div class="playhead" id="playhead"></div>
+    </div>
+    <div class="crop-info">
+      <button class="icon-btn play" id="crop-pp" aria-label="Play selection">
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-play"><path d="M8 5.5v13l10.5-6.5z" class="fill"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="i-pause"><path d="M8 5v14M16 5v14"/></svg>
+      </button>
+      <div class="field"><span>Start</span><b id="c-start">0:00.00</b></div>
+      <div class="field"><span>End</span><b id="c-end">0:00.00</b></div>
+      <div class="field"><span>Length</span><b id="c-len">0:00</b></div>
+      <span class="grow"></span>
+      <span class="hint">Start snaps to a keyframe, so the cut is instant and lossless.</span>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn ghost" data-close>Cancel</button>
+      <span class="grow"></span>
+      <button class="btn primary" id="crop-save">Save as new clip</button>
+    </div>
+  </div>
+</div>
+
+<!-- Rename -->
+<div class="overlay" id="rename" hidden>
+  <form class="dialog small" role="dialog" aria-modal="true" aria-labelledby="rename-title" id="rename-form">
+    <div class="dialog-head"><div class="dialog-title" id="rename-title">Rename</div></div>
+    <label class="text-field"><span id="rename-label">Name</span>
+      <div class="input-wrap"><input id="rename-input" type="text" spellcheck="false" autocomplete="off"><span class="suffix" id="rename-suffix">.mp4</span></div>
+    </label>
+    <div class="form-error" id="rename-error"></div>
+    <div class="dialog-actions">
+      <button class="btn ghost" type="button" data-close>Cancel</button>
+      <span class="grow"></span>
+      <button class="btn primary" type="submit">Rename</button>
+    </div>
+  </form>
+</div>
+
+<!-- Delete confirm -->
+<div class="overlay" id="confirm" hidden>
+  <div class="dialog small" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="dialog-head"><div class="dialog-title" id="confirm-title">Delete clip?</div></div>
+    <p class="dialog-text" id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button class="btn ghost" data-close>Cancel</button>
+      <span class="grow"></span>
+      <button class="btn danger solid" id="confirm-ok">Move to Recycle Bin</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings -->
+<div class="overlay" id="settings" hidden>
+  <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title" id="settings-title">Settings</div>
+        <div class="dialog-sub" id="settings-sub">Changes apply right away.</div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="settings-body">
+      <section class="group">
+        <h2>Audio</h2>
+        <div class="row">
+          <div class="label"><b>System audio</b><span>Game and desktop sound</span></div>
+          <div class="slider-wrap">
+            <input type="range" id="s-sys" min="0" max="400" step="5" aria-label="System audio volume">
+            <output id="s-sys-v">100%</output>
+          </div>
+        </div>
+        <div class="row">
+          <div class="label"><b>Microphone</b><span>Over 100% boosts a quiet mic</span></div>
+          <div class="slider-wrap">
+            <input type="range" id="s-mic" min="0" max="400" step="5" aria-label="Microphone volume">
+            <output id="s-mic-v">100%</output>
+          </div>
+        </div>
+        <div class="row">
+          <div class="label"><b>Make saved clips the same loudness</b><span>Normalizes each clip to −14 LUFS with a peak limiter</span></div>
+          <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
+        </div>
+      </section>
+      <section class="group">
+        <h2>Recording</h2>
+        <div class="row">
+          <div class="label"><b>Clip length</b><span id="s-len-hint">How much is kept and saved</span></div>
+          <div class="slider-wrap">
+            <input type="range" id="s-len" min="0" max="9" step="1" aria-label="Clip length">
+            <output id="s-len-v">30 s</output>
+          </div>
+        </div>
+        <div class="row">
+          <div class="label"><b>Shrink saved clips</b><span>Re-encodes each clip to AV1 on your GPU in the background, about half the size. The original goes to the Recycle Bin.</span></div>
+          <label class="switch"><input type="checkbox" id="s-shrink"><span></span></label>
+        </div>
+        <div class="row">
+          <div class="label"><b>Save clip hotkey</b><span>Click, then press a key or combination</span></div>
+          <button class="keycap" id="s-hotkey">F7</button>
+        </div>
+        <div class="row">
+          <div class="label"><b>Start with Windows</b><span>Opens in the tray when you sign in</span></div>
+          <label class="switch"><input type="checkbox" id="s-auto"><span></span></label>
+        </div>
+      </section>
+      <section class="group">
+        <h2>Posters</h2>
+        <div class="row stack">
+          <div class="label"><b>SteamGridDB API key</b><span>Optional. Downloads posters for games that are not from Steam. Get a free key at steamgriddb.com.</span></div>
+          <input class="text" id="s-sgdb" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="off">
+        </div>
+      </section>
+    </div>
+    <div class="settings-foot" id="settings-foot"></div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="mock.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
