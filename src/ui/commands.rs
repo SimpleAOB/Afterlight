@@ -18,6 +18,8 @@ use crate::ui::{media, paths, posters, shell};
 pub struct Session {
     pub poster_tried: Mutex<std::collections::BTreeSet<String>>,
     pub initial_view: Mutex<String>,
+    /// Opened after a game closed: the session whose clips to show.
+    pub initial_session: Mutex<Option<String>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -131,6 +133,11 @@ pub async fn list_library(app: AppHandle, session: State<'_, Session>) -> Res<Li
 #[tauri::command]
 pub fn initial_view(session: State<'_, Session>) -> String {
     session.initial_view.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn initial_session(session: State<'_, Session>) -> Option<String> {
+    session.initial_session.lock().unwrap().take()
 }
 
 #[tauri::command]

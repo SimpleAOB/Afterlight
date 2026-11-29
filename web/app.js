@@ -34,6 +34,7 @@ const state = {
   lib: { clips: [], games: [], clipsDir: '', recorder: { running: true, hotkey: 'F7', clipSeconds: 30 } },
   view: 'games',       // 'games' | 'clips'
   game: null,          // null = all clips, otherwise the game's raw tag
+  session: null,       // set when opened after a game closed: only that session's clips
   sort: 'Date',
   desc: true,
   query: '',
@@ -149,7 +150,9 @@ const gameName = raw => state.lib.games.find(g => g.raw === raw)?.name ?? (raw |
 const gameOf = raw => state.lib.games.find(g => g.raw === raw);
 
 function clipsInView() {
-  let list = state.lib.clips.filter(c => state.game === null || c.gameRaw === state.game);
+  let list = state.session
+    ? state.lib.clips.filter(c => c.session === state.session)
+    : state.lib.clips.filter(c => state.game === null || c.gameRaw === state.game);
   const q = state.query.trim().toLowerCase();
   if (q) list = list.filter(c => `${c.stem} ${c.game} ${whenLabel(c.key)}`.toLowerCase().includes(q));
   const by = {
@@ -172,7 +175,8 @@ function render() {
   $('#sortbox').hidden = !inClips;
   $('#search').placeholder = inClips ? 'Search clips' : 'Search games';
   if (inClips) {
-    const name = state.game === null ? 'All clips' : gameName(state.game);
+    const first = state.session && state.lib.clips.find(c => c.session === state.session);
+    const name = first ? first.game : state.game === null ? 'All clips' : gameName(state.game);
     $('#title').textContent = name;
     renderClips();
   } else {
@@ -213,11 +217,11 @@ function renderClips() {
   const list = clipsInView();
   state.visible = list;
   const size = list.reduce((s, c) => s + c.size, 0);
-  $('#subtitle').textContent = `${list.length} clip${list.length === 1 ? '' : 's'} · ${fmtSize(size)}`;
+  $('#subtitle').textContent = `${state.session ? 'Last session · ' : ''}${list.length} clip${list.length === 1 ? '' : 's'} · ${fmtSize(size)}`;
   document.querySelectorAll('#sortbox .seg button').forEach(b => b.classList.toggle('on', b.dataset.sort === state.sort));
   $('#dir').classList.toggle('asc', !state.desc);
   $('#dir').title = { Date: ['Oldest first', 'Newest first'], Game: ['A to Z', 'Z to A'], Length: ['Shortest first', 'Longest first'], Size: ['Smallest first', 'Largest first'] }[state.sort][+state.desc];
-  const showGame = state.game === null;
+  const showGame = state.game === null && !state.session;
   $('#clips').innerHTML = list.map(c => {
     const thumb = c.thumb ? `style="background-image:url('${fileUrl(c.thumb)}')"` : '';
     const parts = [showGame ? esc(c.game) : null, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps}` : ''), c.av1 ? 'AV1' : null, c.renamed ? esc(c.stem) : null].filter(Boolean);
@@ -249,6 +253,7 @@ function renderStatus() {
 
 // ---------------------------------------------------------------- navigation
 function openGame(raw) {
+  state.session = null;
   state.game = raw;
   state.view = 'clips';
   state.query = '';
@@ -257,7 +262,19 @@ function openGame(raw) {
   render();
   $('#main').scrollTop = 0;
 }
+// Opened after a game closed: just the clips saved while it ran, newest first.
+async function openSession(id) {
+  showPage('clips');
+  await loadLibrary();
+  if (!state.lib.clips.some(c => c.session === id)) return;
+  openGame(null);
+  state.session = id;
+  state.sort = 'Date';
+  state.desc = true;
+  render();
+}
 function goHome() {
+  state.session = null;
   state.view = 'games';
   state.query = '';
   $('#search').value = '';
@@ -781,6 +798,7 @@ async function loadSettings() {
   setRange('#s-mic', s.mic_volume);
   $('#s-norm').checked = s.normalize;
   $('#s-shrink').checked = s.shrink_av1 !== false;
+  $('#s-after').checked = s.clips_after_game !== false;
   setRange('#s-len', Math.max(0, LENGTHS.indexOf(nearest(LENGTHS, s.clip_seconds))));
   $('#s-hotkey').textContent = hotkeyLabel(s.hotkey);
   $('#s-auto').checked = s.autostart;
@@ -806,6 +824,7 @@ for (const id of ['#s-sys', '#s-mic', '#s-len']) {
 }
 $('#s-norm').addEventListener('change', queueSave);
 $('#s-shrink').addEventListener('change', queueSave);
+$('#s-after').addEventListener('change', queueSave);
 $('#s-sgdb').addEventListener('input', queueSave);
 $('#s-auto').addEventListener('change', async e => {
   try {
@@ -823,6 +842,7 @@ async function saveSettings() {
   settings.mic_volume = +$('#s-mic').value;
   settings.normalize = $('#s-norm').checked;
   settings.shrink_av1 = $('#s-shrink').checked;
+  settings.clips_after_game = $('#s-after').checked;
   settings.clip_seconds = LENGTHS[+$('#s-len').value];
   settings.steamgriddb_key = $('#s-sgdb').value.trim();
   try {
@@ -957,7 +977,10 @@ window.addEventListener('DOMContentLoaded', async () => {
   const view = await invoke('initial_view').catch(() => 'clips');
   showPage(view);
   await loadLibrary();
+  const session = await invoke('initial_session').catch(() => null);
+  if (session) await openSession(session);
   if (TAURI) TAURI.event.listen('library-changed', () => { if (page === 'clips' && !topDialog()) loadLibrary(); });
   if (TAURI) TAURI.event.listen('show-view', ev => { for (const d of dialogs) if (!$('#' + d).hidden) closeDialog(d); showPage(ev.payload); });
+  if (TAURI) TAURI.event.listen('show-session', ev => { for (const d of dialogs) if (!$('#' + d).hidden) closeDialog(d); openSession(ev.payload); });
   if (window.MockApi?.autostart) window.MockApi.autostart({ crop, openGame, openPlayer, openCrop, showMenu, clipMenuItems, clipBy, select, state, render });
 });

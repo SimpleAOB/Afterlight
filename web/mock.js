@@ -137,6 +137,8 @@
       thumb: thumb(1000 + n * 7, PALETTES[(g.pal + n) % PALETTES.length], g.raw !== '' && gi !== 3 && gi !== 4),
     });
   });
+  // The latest game's newest clips are one session (index.html#session).
+  lib.clips.filter(c => c.gameRaw === lib.clips[0].gameRaw).slice(0, 3).forEach(c => { c.session = 'mock-session'; });
   GAMES.forEach(g => {
     const clips = lib.clips.filter(c => c.gameRaw === g.raw);
     lib.games.push({
@@ -150,7 +152,7 @@
 
   const settings = {
     system_volume: 100, mic_volume: 160, normalize: true, target_lufs: -14,
-    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, autostart: true, steamgriddb_key: '',
+    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, clips_after_game: true, autostart: true, steamgriddb_key: '',
     recorder_running: true, buffer_mb_per_sec: 7.8,
   };
 
@@ -191,6 +193,7 @@
         case 'get_settings': return { ...settings };
         case 'save_settings': Object.assign(settings, args.settings); return { notified: true };
         case 'keyframes': return [...Array(30)].map((_, i) => i);
+        case 'initial_session': return location.hash === '#session' ? 'mock-session' : null;
         case 'initial_view': return ['#settings', '#share', '#live'].includes(location.hash) ? (location.hash === '#settings' ? 'settings' : 'share') : 'clips';
         case 'share_state': return shareState();
         case 'share_save': share.settings = { ...args.settings }; return null;
@@ -207,7 +210,7 @@
     // Puts the page in a state for screenshots: index.html#clips, #menu, #player, #crop, #settings, #share, #live
     autostart(ui) {
       const h = location.hash.slice(1);
-      if (!h || ['games', 'settings', 'share', 'live'].includes(h)) return;
+      if (!h || ['games', 'settings', 'share', 'live', 'session'].includes(h)) return;
       ui.openGame(h === 'all' ? null : 'Counter-Strike 2');
       const first = ui.state.visible[1] || ui.state.visible[0];
       if (h === 'menu') {

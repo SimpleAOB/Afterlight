@@ -137,7 +137,7 @@ const server = http.createServer((req, res) => {
     // Only while the stream is on.
     const r = rooms.get(still[1]);
     if (!r || !r.host || !r.thumb) {
-      res.writeHead(404, { "content-type": "text/plain" });
+      res.writeHead(404, { "content-type": "text/plain", "cache-control": "no-store" });
       return res.end("Not found");
     }
     res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "public, max-age=300", ...HEADERS });

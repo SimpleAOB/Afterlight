@@ -101,6 +101,8 @@ pub struct Clip {
     /// Re-encoded to AV1 by the recorder.
     pub av1: bool,
     pub thumb: Option<PathBuf>,
+    /// The game session it was saved in (fullscreen apps only).
+    pub session: Option<String>,
     #[serde(skip)]
     pub steam_appid: Option<u32>,
 }
@@ -192,6 +194,7 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
             cropped_from: meta.as_ref().and_then(|m| m.cropped_from.clone()),
             av1: meta.as_ref().and_then(|m| m.extra.get("shrink")).and_then(|v| v.as_str()) == Some("av1"),
             thumb: thumb.exists().then_some(thumb),
+            session: meta.as_ref().and_then(|m| m.extra.get("session")).and_then(|v| v.as_str()).map(String::from),
             steam_appid: meta.as_ref().and_then(|m| m.steam_appid),
         };
         if let Some(m) = &meta {

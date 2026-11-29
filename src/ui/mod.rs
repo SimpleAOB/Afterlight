@@ -30,6 +30,24 @@ pub fn view_arg(args: &[String]) -> &'static str {
     }
 }
 
+/// `--session <id>`: show only the clips from that session (a game that just closed).
+pub fn session_arg(args: &[String]) -> Option<String> {
+    args.iter().position(|a| a == "--session").and_then(|i| args.get(i + 1)).filter(|s| !s.is_empty()).cloned()
+}
+
+/// Opened by itself after a game closed: come to the front over whatever is there.
+fn bring_forward(w: &tauri::WebviewWindow) {
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_always_on_top(true);
+    let _ = w.set_focus();
+    let w = w.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let _ = w.set_always_on_top(false);
+    });
+}
+
 pub fn run(args: &[String]) {
     // Before Tauri creates its WebView folder: move the old folders if the recorder hasn't yet.
     for note in crate::brand::migrate() {
@@ -37,17 +55,39 @@ pub fn run(args: &[String]) {
     }
     let session = commands::Session::default();
     *session.initial_view.lock().unwrap() = view_arg(args).into();
+    *session.initial_session.lock().unwrap() = session_arg(args);
+    let auto_opened = session_arg(args).is_some();
 
     let result = tauri::Builder::default()
         // A second launch (tray double-click while open) just brings this window forward.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let game_session = session_arg(&argv);
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
+                if game_session.is_some() {
+                    bring_forward(&w);
+                } else {
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
             }
-            let _ = app.emit("show-view", view_arg(&argv));
+            match game_session {
+                Some(id) => {
+                    let _ = app.emit("show-session", id);
+                }
+                None => {
+                    let _ = app.emit("show-view", view_arg(&argv));
+                }
+            }
         }))
+        .setup(move |app| {
+            if auto_opened {
+                if let Some(w) = app.get_webview_window("main") {
+                    bring_forward(&w);
+                }
+            }
+            Ok(())
+        })
         .manage(session)
         // clip://localhost/<path>: clips, thumbnails and posters for <video> and <img>,
         // with range requests (seeking) and CORS (so frames can be drawn to a canvas).
@@ -57,6 +97,7 @@ pub fn run(args: &[String]) {
         .invoke_handler(tauri::generate_handler![
             commands::list_library,
             commands::initial_view,
+            commands::initial_session,
             commands::set_sort,
             commands::save_thumb,
             commands::keyframes,

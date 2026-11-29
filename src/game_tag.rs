@@ -5,18 +5,22 @@
 use std::path::{Path, PathBuf};
 
 use windows::core::{HSTRING, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId};
 
 /// What we grab on the hotkey thread: just a few cheap calls.
 #[derive(Clone, Debug, Default)]
 pub struct Foreground {
     pub exe_path: Option<PathBuf>,
     pub title: String,
+    pub pid: u32,
+    /// The window covers its whole monitor (exclusive or borderless fullscreen).
+    pub fullscreen: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -48,8 +52,42 @@ pub fn capture_foreground() -> Foreground {
                 let _ = CloseHandle(h);
             }
         }
-        Foreground { exe_path, title }
+        Foreground { exe_path, title, pid, fullscreen: is_fullscreen(hwnd) }
     }
+}
+
+/// Does this window cover its whole monitor? The desktop and taskbar don't count.
+pub fn is_fullscreen(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        if ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&class.as_str()) {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return false;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
+        if mon.is_invalid() {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+}
+
+/// The foreground window, if it is fullscreen and not the desktop.
+pub fn fullscreen_foreground() -> bool {
+    unsafe { is_fullscreen(GetForegroundWindow()) }
 }
 
 /// Turn the foreground app into a friendly game name. Order: the Steam

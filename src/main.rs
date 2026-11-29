@@ -24,6 +24,7 @@ mod game_tag;
 mod loudness;
 mod mf;
 mod replay;
+mod session_watch;
 mod shrink;
 mod sidecar;
 mod user_settings;
@@ -120,6 +121,8 @@ fn save_clip() {
     }
     // Which app was in front when F7 was pressed (a few cheap calls, no injection).
     let fg = game_tag::capture_foreground();
+    // Clips saved in a fullscreen app are shown again when it closes.
+    let session = session_watch::on_save(&fg);
     let snap = rec.buf.snapshot();
     let saving = rec.saving.clone();
     std::thread::Builder::new()
@@ -130,7 +133,7 @@ fn save_clip() {
             let msg = match clip_writer::write_clip(&snap, &path) {
                 Ok(secs) => {
                     log!("Saved {:.1} s clip to {} in {} ms", secs, path.display(), t0.elapsed().as_millis());
-                    let game = write_sidecar(&path, &snap, secs, &fg);
+                    let game = write_sidecar(&path, &snap, secs, &fg, session.as_ref().map(|t| t.id.as_str()));
                     shrink::enqueue(&path);
                     Ok(format!("Saved {:.0} s clip of {}: {}", secs, game, path.file_name().unwrap_or_default().to_string_lossy()))
                 }
@@ -139,6 +142,7 @@ fn save_clip() {
                     Err(format!("Couldn't save clip: {e}"))
                 }
             };
+            drop(session);
             saving.store(false, Ordering::Release);
             let boxed = Box::into_raw(Box::new(msg));
             unsafe {
@@ -151,11 +155,11 @@ fn save_clip() {
         .unwrap();
 }
 
-/// Writes Clip_....json next to the clip with the game and format. Returns the game name.
-fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg: &game_tag::Foreground) -> String {
+/// Records the clip's game and format in clips.json. Returns the game name.
+fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg: &game_tag::Foreground, session: Option<&str>) -> String {
     let info = game_tag::resolve(fg);
     let v = snap.video.as_ref();
-    let meta = sidecar::ClipMeta {
+    let mut meta = sidecar::ClipMeta {
         game: info.name.clone(),
         exe: info.exe,
         steam_appid: info.steam_appid,
@@ -167,6 +171,9 @@ fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg:
         recorded: None,
         extra: Default::default(),
     };
+    if let Some(id) = session {
+        meta.extra.insert("session".into(), serde_json::Value::String(id.into()));
+    }
     if let Err(e) = sidecar::write(path, &meta) {
         log!("Couldn't write clip info: {e}");
     }
@@ -179,6 +186,14 @@ fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg:
 fn open_window(view: &str) {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Err(e) = std::process::Command::new(&exe).args(["--window", "--view", view]).spawn() {
+        log!("Couldn't open the window: {e}");
+    }
+}
+
+/// Opens the window on the clips of one session (a game that just closed).
+fn open_session(id: &str) {
+    let exe = std::env::current_exe().unwrap_or_default();
+    if let Err(e) = std::process::Command::new(&exe).args(["--window", "--view", "clips", "--session", id]).spawn() {
         log!("Couldn't open the window: {e}");
     }
 }
@@ -534,7 +549,7 @@ fn self_test(secs: u64) -> i32 {
     match clip_writer::write_clip(&snap, &path) {
         Ok(d) => {
             log!("TEST: saved {d:.1} s clip to {} in {} ms", path.display(), t1.elapsed().as_millis());
-            let game = write_sidecar(&path, &snap, d, &game_tag::capture_foreground());
+            let game = write_sidecar(&path, &snap, d, &game_tag::capture_foreground(), None);
             log!("TEST: tagged clip as \"{game}\"");
             0
         }

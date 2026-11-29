@@ -68,6 +68,11 @@ the game name, length and resolution in `%LOCALAPPDATA%\Afterlight\clips.json`
 (one file for all clips; older `.json` files next to clips are moved into it).
 Clips saved before this show up as "Untagged". Right-click a game tile to rename it.
 
+**After a game closes:** if you saved clips while a fullscreen app (usually a game) was in
+front, the window opens on that session's clips when the app exits. The recorder only waits
+on the process handle, nothing is injected. Turn it off in Settings ("Show clips when a game
+closes").
+
 **Posters:** taken from Steam's own library art on this PC when the game is from Steam.
 For other games, add a free [SteamGridDB](https://www.steamgriddb.com/profile/preferences/api)
 API key under Settings and each poster is downloaded once and cached. Or right-click a
@@ -169,6 +174,7 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | `share/` | Screen share: capture/encode (`win/`), WebRTC and signaling (`live/`) |
 | `ipc.rs` | Named pipe between the window and the tray app |
 | `../web/` | The window's web UI: `app.js` (Clips, Settings), `share.js` (Share) |
+| `session_watch.rs` | Opens the session's clips when the fullscreen game closes |
 | `shrink.rs` | Background AV1 re-encode of saved clips (NVENC) |
 | `sidecar.rs` | clips.json: game, length and resolution of each clip |
 | `user_settings.rs` | Volumes, loudness target, hotkey, start with Windows |
