@@ -1,0 +1,85 @@
+# Builds the Windows installer. Push a tag like v0.2.0 to publish a GitHub
+# Release with it attached (tags with a dash, e.g. v0.2.0-beta.1, are marked
+# pre-release). Run it by hand from the Actions tab to just build and download
+# the installer without releasing.
+#
+# The same tag also publishes the relay image (afterlight-server.yml).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # v1.2.3 -> 1.2.3. Hand runs keep the version in Cargo.toml.
+      - name: Version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            v="${GITHUB_REF_NAME#v}"
+          else
+            v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag must look like v1.2.3 (got $GITHUB_REF_NAME)"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          # Stamp it into the exe (CARGO_PKG_VERSION) and the installer.
+          sed -i "0,/^version = \".*\"/s//version = \"$v\"/" Cargo.toml
+          sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$v\"/" tauri.conf.json
+          echo "Building $v"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build installer
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: Collect files
+        id: files
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          mkdir dist
+          cp target/release/bundle/nsis/*-setup.exe dist/Afterlight-Setup.exe
+          cp target/release/Afterlight.exe dist/Afterlight.exe
+          cd dist && sha256sum Afterlight-Setup.exe Afterlight.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Afterlight-${{ steps.ver.outputs.version }}
+          path: dist/*
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Afterlight ${{ steps.ver.outputs.version }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: dist/*
+          body: |
+            **Download:** `Afterlight-Setup.exe` (installs for your user, no admin needed). `Afterlight.exe` is the same app without an installer.
+
+            Relay image: `ghcr.io/${{ steps.ver.outputs.owner }}/afterlight-signal:${{ steps.ver.outputs.version }}`

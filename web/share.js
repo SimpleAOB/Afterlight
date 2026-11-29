@@ -42,6 +42,7 @@ window.Share = (() => {
     $('#sh-room').value = s.room;
     $('#sh-max').value = s.max_viewers;
     $('#sh-port').value = s.udp_port;
+    $('#sh-preview').checked = s.link_preview;
     syncLabels();
   }
 
@@ -167,6 +168,7 @@ window.Share = (() => {
   bind('#sh-room', 'room', v => v.trim(), false);
   bind('#sh-max', 'max_viewers', v => Math.max(1, Math.min(20, Number(v) || 10)), false);
   bind('#sh-port', 'udp_port', v => Math.max(0, Math.min(65535, Number(v) || 0)), false);
+  bind('#sh-preview', 'link_preview', Boolean, true);
 
   $('#sh-fps').addEventListener('click', e => {
     const b = e.target.closest('button');

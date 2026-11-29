@@ -126,6 +126,29 @@ target\release\Afterlight.exe --test-clip 35
 
 Log: `%LOCALAPPDATA%\Afterlight\log.txt`
 
+## Releases
+
+Push a version tag and GitHub builds everything:
+
+```
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+- `.github/workflows/release.yml` builds `Afterlight-Setup.exe` (an NSIS installer that
+  installs for the current user, no admin needed) and the plain `Afterlight.exe`, and
+  publishes them as a GitHub Release. The version comes from the tag, so there is no
+  need to edit `Cargo.toml` first. A tag with a dash (`v0.2.0-beta.1`) is a pre-release.
+- `.github/workflows/afterlight-server.yml` publishes the relay image as
+  `ghcr.io/simpleaob/afterlight-signal:0.2.0` (plus `:0.2` and `:stable`).
+
+To build the installer locally: `npx @tauri-apps/cli@2 build` (output in
+`target\release\bundle\nsis`). To get an installer from CI without releasing, run
+the release workflow by hand from the Actions tab and download it from the run.
+
+The exe isn't code-signed, so Windows SmartScreen shows "Windows protected your PC" the
+first time; click **More info > Run anyway**.
+
 ## Other settings
 
 Clip length, FPS and bitrate are still in `src/config.rs`.

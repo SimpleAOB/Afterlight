@@ -35,6 +35,9 @@ pub struct Settings {
     /// UDP port for viewers' traffic; 0 = pick a free one. Set a fixed port
     /// and forward it on your router if some viewers can't connect.
     pub udp_port: u16,
+    /// Send a still frame to the relay for link previews (30 s after going
+    /// live, then every 5 minutes). Anyone who knows the room name can see it.
+    pub link_preview: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             monitor: 0,
             max_viewers: 10,
             udp_port: 0,
+            link_preview: true,
         }
     }
 }

@@ -3,7 +3,8 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// One encoded video frame (H.264 Annex B access unit) or one Opus packet.
 pub enum Media {
@@ -27,7 +28,16 @@ pub struct Controls {
     pub out_size: AtomicU32,
     /// Encoder/capture failure message, if any (the UI shows it).
     pub error: std::sync::Mutex<Option<String>>,
+    /// Send stills for link previews (Settings::link_preview).
+    pub link_preview: AtomicBool,
+    /// When the next still is due. Lives here, not in the video thread, so a
+    /// picture-settings restart doesn't reset the schedule.
+    pub next_snapshot: Mutex<Option<Instant>>,
 }
+
+/// First still this long after going live, then one every SNAPSHOT_EVERY.
+pub const SNAPSHOT_FIRST: Duration = Duration::from_secs(30);
+pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(5 * 60);
 
 impl Controls {
     pub fn request_keyframe(&self) {
@@ -38,6 +48,20 @@ impl Controls {
     }
     pub fn set_error(&self, e: impl Into<String>) {
         *self.error.lock().unwrap() = Some(e.into());
+    }
+    /// True once per due still (and schedules the next one).
+    pub fn snapshot_due(&self) -> bool {
+        if !self.link_preview.load(Ordering::Relaxed) {
+            return false;
+        }
+        let mut next = self.next_snapshot.lock().unwrap();
+        match *next {
+            Some(t) if Instant::now() >= t => {
+                *next = Some(Instant::now() + SNAPSHOT_EVERY);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -50,5 +74,9 @@ pub struct MediaSink {
 impl MediaSink {
     pub fn send(&self, m: Media) -> bool {
         self.tx.send(crate::share::live::Ev::Media(m)).is_ok()
+    }
+    /// A JPEG still for link previews, or None to take the current one down.
+    pub fn snapshot(&self, jpeg: Option<Vec<u8>>) -> bool {
+        self.tx.send(crate::share::live::Ev::Snapshot(jpeg)).is_ok()
     }
 }

@@ -20,6 +20,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
+const jpeg = require("jpeg-js");
+const { PNG } = require("pngjs");
 
 const PORT = parseInt(process.env.PORT || "8080", 10);
 const MAX_VIEWERS = parseInt(process.env.MAX_VIEWERS || "10", 10);
@@ -27,6 +29,14 @@ const MAX_ROOMS = parseInt(process.env.MAX_ROOMS || "20", 10);
 const STUN_SERVERS = (process.env.STUN_SERVERS ?? "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478")
   .split(",").map((s) => s.trim()).filter(Boolean);
 const MAX_MSG_BYTES = 64 * 1024;
+// A host's link-preview still (base64 JPEG) is bigger than any other message.
+const MAX_HOST_MSG_BYTES = 1024 * 1024;
+// Link previews (Discord, etc.) need absolute URLs. Taken from the request
+// (the panel's proxy sets the host and x-forwarded-proto) unless set here.
+const PUBLIC_URL = (process.env.PUBLIC_URL || "").replace(/\/+$/, "");
+const REPO_URL = process.env.REPO_URL || "https://github.com/SimpleAOB/Afterlight";
+const DOWNLOAD_URL = process.env.DOWNLOAD_URL || `${REPO_URL}/releases/latest/download/Afterlight-Setup.exe`;
+const VERSION = process.env.AFTERLIGHT_VERSION || "dev";
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
@@ -45,6 +55,14 @@ const TYPES = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+};
+
+const HEADERS = {
+  "referrer-policy": "no-referrer",
+  "x-content-type-options": "nosniff",
 };
 
 function sendFile(res, file) {
@@ -56,10 +74,53 @@ function sendFile(res, file) {
     res.writeHead(200, {
       "content-type": TYPES[path.extname(file)] || "application/octet-stream",
       "cache-control": "no-cache",
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
+      ...HEADERS,
     });
     res.end(data);
+  });
+}
+
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+function origin(req) {
+  if (PUBLIC_URL) return PUBLIC_URL;
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (!/^[A-Za-z0-9.-]+(:\d+)?$/.test(host)) return "";
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "http" ? "http" : "https";
+  return `${proto}://${host}`;
+}
+
+/** Sends an HTML page from public/ with {{NAME}} filled in (values are escaped). */
+function sendPage(res, file, vars) {
+  fs.readFile(path.join(PUBLIC, file), "utf8", (err, html) => {
+    if (err) {
+      res.writeHead(404, { "content-type": "text/plain" });
+      return res.end("Not found");
+    }
+    const out = html.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in vars ? esc(vars[k]) : m));
+    res.writeHead(200, { "content-type": TYPES[".html"], "cache-control": "no-cache", ...HEADERS });
+    res.end(out);
+  });
+}
+
+function common(req) {
+  const o = origin(req);
+  return { ORIGIN: o, DOWNLOAD_URL, REPO_URL, VERSION };
+}
+
+/** The watch page, with a link preview that says whether the room is live. */
+function watchPage(req, res, room) {
+  const r = rooms.get(room);
+  const live = !!(r && r.host);
+  const o = origin(req);
+  sendPage(res, "watch.html", {
+    ...common(req),
+    URL: `${o}/watch/${room}`,
+    OG_TITLE: live ? `${room} is live` : room,
+    OG_DESC: live ? "Watch in your browser. No sign-up." : "Not live right now. The link works when the stream starts.",
+    OG_IMAGE: live && r.thumb ? `${o}/live/${room}.jpg?v=${r.thumb.ver}` : `${o}/${live ? "og-live" : "og"}.png`,
+    THEME: live ? "#e5484d" : "#5b8cff",
   });
 }
 
@@ -70,12 +131,107 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/plain" });
     return res.end("ok");
   }
-  if (p === "/" || p === "/index.html") return sendFile(res, "index.html");
-  if (/^\/watch\/[A-Za-z0-9_-]{1,40}\/?$/.test(p)) return sendFile(res, "watch.html");
-  if (/^\/[a-z0-9_-]+\.(js|css|svg|ico)$/.test(p)) return sendFile(res, p.slice(1));
+  if (p === "/" || p === "/index.html") return sendPage(res, "index.html", common(req));
+  const still = /^\/live\/([A-Za-z0-9_-]{1,40})\.jpg$/.exec(p);
+  if (still) {
+    // Only while the stream is on.
+    const r = rooms.get(still[1]);
+    if (!r || !r.host || !r.thumb) {
+      res.writeHead(404, { "content-type": "text/plain" });
+      return res.end("Not found");
+    }
+    res.writeHead(200, { "content-type": "image/jpeg", "cache-control": "public, max-age=300", ...HEADERS });
+    return res.end(r.thumb.jpg);
+  }
+  const watch = /^\/watch\/([A-Za-z0-9_-]{1,40})\/?$/.exec(p);
+  if (watch) return watchPage(req, res, watch[1]);
+  if (/^\/[a-z0-9_-]+\.(js|css|svg|ico|png|jpg|webp)$/.test(p)) return sendFile(res, p.slice(1));
   res.writeHead(404, { "content-type": "text/plain" });
   res.end("Not found");
 });
+
+// ---------------------------------------------------------------- Link-preview stills
+//
+// While live, the host sends a still of its screen now and then (30 s in,
+// then every 5 minutes). It is cropped to 1200x630, darkened on the left so
+// the text reads, put behind the LIVE card (assets/live-overlay.png) and kept
+// in memory as the watch link's og:image.
+
+const OG_W = 1200;
+const OG_H = 630;
+const THUMB_MIN_GAP_MS = 10_000;
+
+let OVERLAY = null;
+try {
+  OVERLAY = PNG.sync.read(fs.readFileSync(path.join(__dirname, "assets", "live-overlay.png")));
+  if (OVERLAY.width !== OG_W || OVERLAY.height !== OG_H) OVERLAY = null;
+} catch (e) {
+  log(`no live overlay: ${e.message}`);
+}
+
+// Left-to-right shade behind the text: [x as a fraction of the width, opacity].
+const SHADE_STOPS = [[0, 0.94], [0.34, 0.82], [0.62, 0.35], [0.82, 0], [1, 0]];
+const SHADE = new Float32Array(OG_W).map((_, x) => {
+  const f = x / (OG_W - 1);
+  for (let i = 1; i < SHADE_STOPS.length; i++) {
+    const [x0, a0] = SHADE_STOPS[i - 1], [x1, a1] = SHADE_STOPS[i];
+    if (f <= x1) return a0 + ((a1 - a0) * (f - x0)) / (x1 - x0);
+  }
+  return 0;
+});
+const SHADE_RGB = [13, 14, 17];
+
+/** JPEG bytes from the host -> 1200x630 JPEG with the LIVE card on top. */
+function composeThumb(buf) {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new Error("not a JPEG");
+  const src = jpeg.decode(buf, { useTArray: true, formatAsRGBA: true, maxResolutionInMP: 20, maxMemoryUsageInMB: 128 });
+  const { width: sw, height: sh, data: s } = src;
+  if (!sw || !sh) throw new Error("empty image");
+  // Cover: scale so the still fills 1200x630, crop the overflow evenly.
+  const scale = Math.max(OG_W / sw, OG_H / sh);
+  const ox = (sw * scale - OG_W) / 2;
+  const oy = (sh * scale - OG_H) / 2;
+  const out = Buffer.alloc(OG_W * OG_H * 4);
+  const ov = OVERLAY && OVERLAY.data;
+  for (let y = 0; y < OG_H; y++) {
+    const fy = Math.min(sh - 1, Math.max(0, (y + oy + 0.5) / scale - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(sh - 1, y0 + 1), wy = fy - y0;
+    for (let x = 0; x < OG_W; x++) {
+      const fx = Math.min(sw - 1, Math.max(0, (x + ox + 0.5) / scale - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(sw - 1, x0 + 1), wx = fx - x0;
+      const a = (y0 * sw + x0) * 4, b = (y0 * sw + x1) * 4, c = (y1 * sw + x0) * 4, d = (y1 * sw + x1) * 4;
+      const o = (y * OG_W + x) * 4;
+      for (let k = 0; k < 3; k++) {
+        let v = (s[a + k] * (1 - wx) + s[b + k] * wx) * (1 - wy) + (s[c + k] * (1 - wx) + s[d + k] * wx) * wy;
+        v = v * (1 - SHADE[x]) + SHADE_RGB[k] * SHADE[x];
+        if (ov) {
+          const al = ov[o + 3] / 255;
+          v = v * (1 - al) + ov[o + k] * al;
+        }
+        out[o + k] = v;
+      }
+      out[o + 3] = 255;
+    }
+  }
+  return jpeg.encode({ data: out, width: OG_W, height: OG_H }, 82).data;
+}
+
+/** The host sent a still (or null to take it down). */
+function onThumb(room, jpg) {
+  if (jpg === null) {
+    room.thumb = null;
+    return;
+  }
+  if (typeof jpg !== "string" || jpg.length > MAX_HOST_MSG_BYTES) return;
+  const now = Date.now();
+  if (now - room.thumbAt < THUMB_MIN_GAP_MS) return;
+  room.thumbAt = now;
+  try {
+    room.thumb = { jpg: composeThumb(Buffer.from(jpg, "base64")), ver: now.toString(36) };
+  } catch (e) {
+    log(`bad still: ${e.message}`);
+  }
+}
 
 // ---------------------------------------------------------------- Rooms
 
@@ -86,7 +242,7 @@ let nextId = 1;
 function getRoom(name) {
   let r = rooms.get(name);
   if (!r) {
-    r = { host: null, owner: null, key: null, maxViewers: MAX_VIEWERS, viewers: new Map(), hostLeftAt: 0 };
+    r = { host: null, owner: null, key: null, maxViewers: MAX_VIEWERS, viewers: new Map(), hostLeftAt: 0, thumb: null, thumbAt: 0 };
     rooms.set(name, r);
   }
   return r;
@@ -134,6 +290,8 @@ function onHostMessage(ws, msg) {
   if (!room || room.host !== ws) return;
   if (msg.t === "signal" && room.viewers.has(msg.id)) {
     send(room.viewers.get(msg.id), { t: "signal", data: msg.data });
+  } else if (msg.t === "thumb") {
+    onThumb(room, msg.jpg);
   } else if (msg.t === "kick" && room.viewers.has(msg.id)) {
     const v = room.viewers.get(msg.id);
     send(v, { t: "kicked" });
@@ -230,13 +388,15 @@ function hello(ws, msg) {
 
 // ---------------------------------------------------------------- WebSocket
 
-const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_MSG_BYTES });
+const wss = new WebSocketServer({ server, path: "/ws", maxPayload: MAX_HOST_MSG_BYTES });
 
 wss.on("connection", (ws, req) => {
   ws.role = null;
   ws.alive = true;
   ws.on("pong", () => (ws.alive = true));
   ws.on("message", (raw) => {
+    // Only a host (after its hello) may send big messages: its stills.
+    if (ws.role !== "host" && raw.length > MAX_MSG_BYTES) return ws.close(1009, "too big");
     let msg;
     try {
       msg = JSON.parse(raw.toString());

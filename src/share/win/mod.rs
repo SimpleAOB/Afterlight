@@ -8,6 +8,7 @@ pub mod clock;
 pub mod d3d;
 pub mod encoder;
 pub mod mf;
+pub mod snapshot;
 pub mod video;
 
 use std::sync::atomic::{AtomicBool, Ordering};

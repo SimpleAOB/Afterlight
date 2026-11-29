@@ -1,0 +1,44 @@
+/* Landing page (/). The watch page uses style.css. */
+:root {
+  --bg: #0d0e11;
+  --card: #16181d;
+  --line: #24272e;
+  --text: #e8e9ec;
+  --muted: #9a9ca3;
+  --accent: #5b8cff;
+  --live: #e5484d;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: inherit; }
+body { min-height: 100vh; display: flex; flex-direction: column; }
+main { flex: 1; width: min(1080px, 100%); margin: 0 auto; padding: 0 16px; }
+
+.top, .foot { width: min(1080px, 100%); margin: 0 auto; padding: 20px 16px; display: flex; align-items: center; justify-content: space-between; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; text-decoration: none; }
+.brand img { border-radius: 7px; }
+.ghost { color: var(--muted); text-decoration: none; font-size: 15px; }
+.ghost:hover { color: var(--text); }
+
+.hero { text-align: center; padding: 56px 0 40px; }
+.hero h1 { text-wrap: balance; font-size: clamp(32px, 6vw, 56px); line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 16px; }
+.lede { text-wrap: balance; color: var(--muted); font-size: clamp(17px, 2.2vw, 20px); margin: 0 auto 28px; max-width: 34em; }
+.cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+.btn { display: inline-block; padding: 12px 20px; border-radius: 10px; background: #23262d; text-decoration: none; font-weight: 600; }
+.btn:hover { background: #2c3038; }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+.req { color: var(--muted); font-size: 14px; margin: 16px 0 0; }
+
+.shot { margin: 0 0 56px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; box-shadow: 0 30px 80px rgba(0, 0, 0, .5); }
+.shot img { display: block; width: 100%; height: auto; }
+
+.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; padding-bottom: 64px; }
+.features > div { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+.features h2 { font-size: 17px; margin: 0 0 6px; }
+.features p { margin: 0; color: var(--muted); font-size: 15px; }
+kbd { font: 600 14px/1 ui-monospace, Consolas, monospace; background: #2a2d34; border: 1px solid #3a3e47; border-bottom-width: 2px; border-radius: 5px; padding: 3px 6px; }
+
+.foot { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+.dim { opacity: .6; }

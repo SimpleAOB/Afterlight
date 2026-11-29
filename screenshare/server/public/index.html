@@ -3,15 +3,65 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Afterlight Share</title>
-  <link rel="stylesheet" href="/style.css">
+  <title>Afterlight · Instant replay and live screen share for Windows</title>
+  <meta name="description" content="Press F7 to save the last 30 seconds. Share your screen live to friends' browsers. Free for Windows.">
+  <link rel="icon" href="/icon.png">
+  <meta name="theme-color" content="#5b8cff">
+  <meta property="og:site_name" content="Afterlight">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ORIGIN}}/">
+  <meta property="og:title" content="Afterlight">
+  <meta property="og:description" content="Instant replay and live screen share for Windows. Press F7 to save the last 30 seconds.">
+  <meta property="og:image" content="{{ORIGIN}}/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="/site.css">
 </head>
 <body>
-  <div class="overlay">
-    <div class="card">
-      <h1>Afterlight Share</h1>
-      <p>Open the streamer’s link to watch.</p>
-    </div>
-  </div>
+  <header class="top">
+    <a class="brand" href="/"><img src="/icon.png" alt="" width="28" height="28">Afterlight</a>
+    <a class="ghost" href="{{REPO_URL}}">GitHub</a>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Keep the last 30 seconds.<br>Share the next hour.</h1>
+      <p class="lede">Instant replay and live screen share for Windows. Light enough to leave on.</p>
+      <div class="cta">
+        <a class="btn primary" href="{{DOWNLOAD_URL}}">Download for Windows</a>
+        <a class="btn" href="{{REPO_URL}}/releases">All releases</a>
+      </div>
+      <p class="req">Windows 10 or 11 · NVIDIA GPU</p>
+    </section>
+
+    <figure class="shot">
+      <img src="/shot.jpg" alt="Afterlight clip history" width="1600" height="612">
+    </figure>
+
+    <section class="features">
+      <div>
+        <h2><kbd>F7</kbd> saves it</h2>
+        <p>The last 30 seconds go straight to an MP4. Game and mic audio in one track.</p>
+      </div>
+      <div>
+        <h2>Safe with anti-cheat</h2>
+        <p>Uses Windows' own screen capture. Nothing is injected into games.</p>
+      </div>
+      <div>
+        <h2>Go live</h2>
+        <p>Friends watch in their browser over a direct connection. No account needed.</p>
+      </div>
+      <div>
+        <h2>Clips by game</h2>
+        <p>Tagged automatically, trimmed in place, and re-encoded to AV1 at about half the size.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>Afterlight</span>
+    <span class="dim">Relay {{VERSION}}</span>
+  </footer>
 </body>
 </html>

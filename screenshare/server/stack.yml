@@ -1,6 +1,7 @@
 # Docker Swarm stack for the Afterlight Share relay (signaling + viewer page).
 # Paste into your Swarm panel (or: docker stack deploy -c stack.yml afterlight).
-# Every variable is optional: MAX_VIEWERS, MAX_ROOMS, STUN_SERVERS, IMAGE_TAG
+# Every variable is optional: MAX_VIEWERS, MAX_ROOMS, STUN_SERVERS, PUBLIC_URL,
+# DOWNLOAD_URL, REPO_URL, IMAGE_TAG
 # (see .env.example). Point your domain at the "signal" service on port 8080
 # in the panel's reverse proxy (it must allow WebSocket upgrades on /ws).
 version: "3.8"
@@ -12,6 +13,9 @@ services:
       MAX_VIEWERS: ${MAX_VIEWERS:-10}
       MAX_ROOMS: ${MAX_ROOMS:-20}
       STUN_SERVERS: ${STUN_SERVERS-stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478}
+      PUBLIC_URL: ${PUBLIC_URL-}
+      DOWNLOAD_URL: ${DOWNLOAD_URL-}
+      REPO_URL: ${REPO_URL-}
     ports:
       - target: 8080
         published: 8080

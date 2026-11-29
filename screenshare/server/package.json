@@ -4,6 +4,12 @@
   "private": true,
   "description": "Signaling server and viewer page for AfterlightShare.exe (WebRTC handshake only, no media)",
   "main": "server.js",
-  "scripts": { "start": "node server.js" },
-  "dependencies": { "ws": "8.23.0" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "jpeg-js": "0.4.4",
+    "pngjs": "7.0.0",
+    "ws": "8.23.0"
+  }
 }

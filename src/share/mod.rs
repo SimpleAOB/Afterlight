@@ -118,6 +118,8 @@ pub fn start() -> Result<(), String> {
     let s = sh.settings.lock().unwrap().clone();
     let controls = Arc::new(Controls::default());
     controls.bitrate_kbps.store(s.bitrate_kbps, Ordering::Relaxed);
+    controls.link_preview.store(s.link_preview, Ordering::Relaxed);
+    *controls.next_snapshot.lock().unwrap() = Some(Instant::now() + media::SNAPSHOT_FIRST);
     let live = Live::start(&s, controls.clone())?;
     let stream = Stream::start(&s, controls.clone(), live.sink());
     *running = Some(Running { live, stream, controls, started: Instant::now(), last_frames: (0, 0, Instant::now()) });
@@ -235,6 +237,15 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
     let mut running = sh.running.lock().unwrap();
     if let Some(r) = running.as_mut() {
         r.controls.bitrate_kbps.store(settings.bitrate_kbps, Ordering::Relaxed);
+        if old.link_preview != settings.link_preview {
+            r.controls.link_preview.store(settings.link_preview, Ordering::Relaxed);
+            if settings.link_preview {
+                // Turned back on: send a fresh still right away.
+                *r.controls.next_snapshot.lock().unwrap() = Some(Instant::now());
+            } else {
+                r.live.sink().snapshot(None);
+            }
+        }
         if picture_changed {
             // Same Controls: the network side sends keyframe requests there.
             // The new encoder starts with a keyframe, so viewers just see the

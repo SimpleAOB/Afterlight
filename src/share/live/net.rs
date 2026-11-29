@@ -130,6 +130,11 @@ impl Net {
                 }
                 crate::log!("Kicked viewer {id}");
             }
+            Ev::Snapshot(jpeg) => {
+                use base64::Engine as _;
+                let jpg = jpeg.map(|j| base64::engine::general_purpose::STANDARD.encode(j));
+                let _ = self.signal_out.send(json!({ "t": "thumb", "jpg": jpg }));
+            }
             Ev::Stop => {}
         }
     }

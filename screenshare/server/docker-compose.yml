@@ -14,5 +14,8 @@ services:
       MAX_VIEWERS: ${MAX_VIEWERS:-10}
       MAX_ROOMS: ${MAX_ROOMS:-20}
       STUN_SERVERS: ${STUN_SERVERS-stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478}
+      PUBLIC_URL: ${PUBLIC_URL-}
+      DOWNLOAD_URL: ${DOWNLOAD_URL-}
+      REPO_URL: ${REPO_URL-}
     ports:
       - "${SIGNAL_PORT:-8080}:8080"

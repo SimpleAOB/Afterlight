@@ -23,6 +23,8 @@ pub enum Ev {
     Media(Media),
     Sig(signal::SigEvent),
     Kick(String),
+    /// A JPEG still for link previews (None: remove it).
+    Snapshot(Option<Vec<u8>>),
     Stop,
 }
 

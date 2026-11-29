@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Source of live-overlay.png: the text and LIVE badge the relay puts on a
+     stream's still (the left shade is drawn in server.js). To remake it,
+     screenshot this page at 1200x630 with a transparent background, e.g.
+     msedge --headless=new --hide-scrollbars --force-device-scale-factor=1 --default-background-color=00000000
+       --window-size=1200,630 --screenshot=live-overlay.png live-overlay.html -->
+<html><head><style>
+*{box-sizing:border-box}html,body{margin:0;width:1200px;height:630px;background:transparent;color:#e8e9ec;font-family:"Segoe UI",system-ui,sans-serif;overflow:hidden}
+.wrap{position:absolute;inset:0;padding:72px 80px;display:flex;flex-direction:column;justify-content:center}
+.brand{display:flex;align-items:center;gap:20px;font-size:40px;font-weight:700;text-shadow:0 2px 12px rgba(0,0,0,.5)}
+.brand img{width:72px;height:72px;border-radius:16px}
+h1{font-size:64px;line-height:1.05;margin:44px 0 20px;letter-spacing:-.02em;text-shadow:0 2px 16px rgba(0,0,0,.6)}
+p{font-size:28px;color:#c4c6cc;margin:0;text-shadow:0 2px 12px rgba(0,0,0,.6)}
+.live{align-self:flex-start;margin-top:36px;background:#e5484d;color:#fff;font-weight:800;font-size:28px;letter-spacing:.06em;padding:8px 18px;border-radius:8px}
+</style></head><body><div class="wrap">
+<div class="brand"><img src="../public/icon.png">Afterlight</div>
+<h1>Live now</h1><p>Watch in your browser. No sign-up.</p><span class="live">● LIVE</span>
+</div></body></html>

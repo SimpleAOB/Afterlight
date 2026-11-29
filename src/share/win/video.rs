@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::*;
 use super::capture::Capture;
 use super::clock::{now_hns, HNS_PER_SEC};
 use super::d3d;
+use super::snapshot::{self, Snapshot};
 use super::encoder::{EncodedFrame, Encoder, EncoderParams};
 use crate::share::media::{Controls, Media, MediaSink};
 
@@ -157,6 +158,8 @@ fn run_inner(p: &VideoParams, controls: &Controls, sink: &MediaSink, stop: &Atom
         let mut slot = 0usize;
         let mut outputs: Vec<EncodedFrame> = Vec::new();
         let mut param_sets: Option<Vec<u8>> = None;
+        // Link-preview stills, made the first time one is due.
+        let mut snap: Option<Snapshot> = None;
         let send = |outs: &mut Vec<EncodedFrame>, param_sets: &mut Option<Vec<u8>>| {
             for f in outs.drain(..) {
                 let mut data = f.data;
@@ -198,8 +201,42 @@ fn run_inner(p: &VideoParams, controls: &Controls, sink: &MediaSink, stop: &Atom
             enc.poll(&mut outputs)?;
             send(&mut outputs, &mut param_sets);
 
+            // A still grabbed last tick is in CPU memory by now: JPEG it off this thread.
+            if let Some(s) = snap.as_mut() {
+                match s.read(&context) {
+                    Ok(Some(px)) => {
+                        let (sw, sh, sink) = (s.width, s.height, sink.clone());
+                        let _ = std::thread::Builder::new().name("snapshot".into()).spawn(move || {
+                            match snapshot::encode_jpeg(&px, sw, sh) {
+                                Ok(jpeg) => {
+                                    crate::log!("Link preview still: {sw}x{sh}, {} KB", jpeg.len() / 1024);
+                                    sink.snapshot(Some(jpeg));
+                                }
+                                Err(e) => crate::log!("Link preview still failed: {e}"),
+                            }
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(e) => crate::log!("Link preview still failed: {e}"),
+                }
+            }
+
             if cap.frames.load(Ordering::Acquire) == 0 {
                 continue;
+            }
+
+            if controls.snapshot_due() {
+                if snap.is_none() {
+                    match Snapshot::new(&device, &cap.latest, cap.width, cap.height) {
+                        Ok(s) => snap = Some(s),
+                        Err(e) => crate::log!("Link preview stills unavailable: {e}"),
+                    }
+                }
+                if let Some(s) = snap.as_mut() {
+                    if let Err(e) = s.grab(&context) {
+                        crate::log!("Link preview still failed: {e}");
+                    }
+                }
             }
             if enc.need_input == 0 {
                 controls.frames_dropped.fetch_add(1, Ordering::Relaxed);

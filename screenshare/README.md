@@ -39,11 +39,15 @@ published image, and your hosting panel handles domains, HTTPS and routing.
 
 `.github/workflows/afterlight-server.yml` (at the repository root) builds
 `screenshare/server` and pushes it to GitHub Container Registry whenever a push to
-`main` changes that folder (or when you run it by hand from the Actions tab):
+`main` changes that folder, when you push a version tag (the same `v1.2.3` tag that
+releases the app, see the main README), or when you run it by hand from the Actions tab:
 
 ```
 ghcr.io/simpleaob/afterlight-signal:latest       newest build from main
 ghcr.io/simpleaob/afterlight-signal:sha-1a2b3c4  one per commit, for rollbacks
+ghcr.io/simpleaob/afterlight-signal:1.2.3        a release
+ghcr.io/simpleaob/afterlight-signal:1.2          newest 1.2.x release
+ghcr.io/simpleaob/afterlight-signal:stable       newest release (not pre-releases)
 ```
 
 It is amd64 + arm64. New ghcr packages start **private**: either make it public
@@ -59,9 +63,31 @@ token that has `read:packages`.
 | `MAX_ROOMS` | `20` | Most streams at once |
 | `STUN_SERVERS` | Google + Cloudflare STUN | Comma-separated STUN URLs, empty for none |
 | `SIGNAL_PORT` | `8080` | Port the relay is published on (Compose only) |
-| `IMAGE_TAG` | `latest` | Pin a build, e.g. `sha-1a2b3c4` |
+| `IMAGE_TAG` | `latest` | `stable`, a release like `1.2.3`, or a build like `sha-1a2b3c4` |
+| `PUBLIC_URL` | from the request | Site address for link previews, e.g. `https://afterlight.simpleaob.com` |
+| `DOWNLOAD_URL` | latest GitHub release | Where the landing page's Download button goes |
+| `REPO_URL` | `https://github.com/SimpleAOB/Afterlight` | The landing page's GitHub links |
 
 `.env.example` lists the same variables.
+
+### Landing page and link previews
+
+`/` is a short page about Afterlight with a Download button. Watch links
+(`/watch/<room>`) get a link preview in Discord and other chats: "<room> is live"
+with a LIVE image while the stream is on, or a plain card when it isn't. The
+password after `#` never reaches the server, so it is never in a preview.
+
+While live, Afterlight sends the relay a still of the stream 30 seconds in, then
+every 5 minutes. The relay crops it to 1200x630, puts the LIVE card on top and
+uses it as the preview image (`/live/<room>.jpg`, only while the stream is on).
+Anyone who knows the room name can load it, so it can be turned off on the Share
+page (**Frame in link previews**).
+
+The preview can't play the stream itself. Discord only plays video files it can
+download and cache, or players from sites it allows (YouTube, Twitch and a few
+others), so a live WebRTC stream can't run inside the embed. Discord also caches
+a preview for a while, so a link posted while you're offline may keep showing
+"not live" in that message.
 
 ### Docker Compose
 
