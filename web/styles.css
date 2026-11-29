@@ -378,6 +378,11 @@ input[type=number]::-webkit-inner-spin-button { opacity: .4; }
 .btn.primary.stop { background: var(--danger-solid); border-color: var(--danger-solid); color: #fff; }
 .btn.primary.stop:hover { background: #f0645c; }
 .btn.small { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.chips { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; max-width: 360px; }
+.chips.off { opacity: .45; pointer-events: none; }
+.chip { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 4px 0 10px; border-radius: 14px; background: #2a2d33; font-size: 12.5px; }
+.chip button { border: 0; background: none; color: var(--muted); cursor: pointer; width: 20px; height: 20px; border-radius: 50%; font-size: 14px; line-height: 1; }
+.chip button:hover { background: #3a3d44; color: var(--text); }
 
 .banner { margin-bottom: 18px; border-radius: 10px; padding: 11px 14px; background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger); }
 .banner.info { background: #17222f; border-color: #2a4260; color: #b4d2ff; }

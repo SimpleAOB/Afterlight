@@ -160,7 +160,7 @@
     live: location.hash === '#live', t0: Date.now() - 754000,
     settings: {
       server: 'https://afterlight.simpleaob.com', owner: '', room: 'k3m9qz', password: 'k7Qm2xPa9fTe',
-      height: 1080, fps: 60, bitrate_kbps: 8000, quality: 0, keyframe_secs: 0, audio: true, audio_kbps: 128,
+      height: 1080, fps: 60, bitrate_kbps: 8000, quality: 0, keyframe_secs: 0, audio: true, audio_kbps: 128, exclude_apps: ['Discord.exe'],
       monitor: 0, max_viewers: 10, udp_port: 0,
     },
   };
@@ -179,6 +179,7 @@
       } : null,
       monitors: ['Display 1 (2560x1440), main', 'Display 2 (1920x1080)'],
       resolutions: [0, 1440, 1080, 900, 720, 540],
+      audio_apps: ['chrome.exe', 'Discord.exe', 'Spotify.exe', 'game.exe'],
       encoder: f.live ? { width: 1920, height: 1080, fps: 60, dropped: 0, kbps: 8040 } : null,
       error: null,
       uptime_secs: f.live ? Math.floor((Date.now() - f.t0) / 1000) : 0,

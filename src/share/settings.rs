@@ -31,6 +31,8 @@ pub struct Settings {
     pub keyframe_secs: u32,
     pub audio: bool,
     pub audio_kbps: u32,
+    /// Apps whose sound is left out of the stream, by exe name ("Discord.exe").
+    pub exclude_apps: Vec<String>,
 
     /// Which monitor to share (0 = primary, then in Windows' order).
     pub monitor: u32,
@@ -58,6 +60,7 @@ impl Default for Settings {
             keyframe_secs: 0,
             audio: true,
             audio_kbps: 128,
+            exclude_apps: Vec::new(),
             monitor: 0,
             max_viewers: 10,
             udp_port: 0,
@@ -134,6 +137,7 @@ impl Settings {
         self.quality = self.quality.min(100);
         self.keyframe_secs = self.keyframe_secs.min(30);
         self.audio_kbps = self.audio_kbps.clamp(32, 320);
+        self.exclude_apps = clean_apps(&self.exclude_apps);
         self.max_viewers = self.max_viewers.clamp(1, 20);
     }
 
@@ -171,6 +175,23 @@ pub fn clean_name(s: &str) -> String {
         .take(32)
         .collect();
     s.trim_matches(|c| c == '.' || c == '_' || c == '-').to_string()
+}
+
+/// Exe file names, ".exe" added if missing, no duplicates, at most 20.
+pub fn clean_apps(apps: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in apps {
+        let a = a.trim().rsplit(['\\', '/']).next().unwrap_or("").trim();
+        let a: String = a.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') && !c.is_control()).take(100).collect();
+        if a.is_empty() || a.eq_ignore_ascii_case(".exe") {
+            continue;
+        }
+        let a = if a.to_ascii_lowercase().ends_with(".exe") { a } else { format!("{a}.exe") };
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(&a)) && out.len() < 20 {
+            out.push(a);
+        }
+    }
+    out
 }
 
 /// The Windows user name, as a first guess.
@@ -222,5 +243,11 @@ mod tests {
         s.sanitize();
         assert_eq!(s.server, DEFAULT_SERVER);
         assert_eq!(Settings::default().server, DEFAULT_SERVER);
+    }
+
+    #[test]
+    fn apps_cleaned() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(clean_apps(&v(&[" Discord ", "discord.exe", r"C:\x\Spotify.exe", "", ".exe"])), v(&["Discord.exe", "Spotify.exe"]));
     }
 }

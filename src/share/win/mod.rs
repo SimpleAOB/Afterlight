@@ -36,9 +36,9 @@ impl Stream {
             threads.push(std::thread::Builder::new().name("video".into()).spawn(move || video::run(vp, c, k, st)).unwrap());
         }
         if s.audio {
-            let kbps = s.audio_kbps;
+            let (kbps, exclude) = (s.audio_kbps, s.exclude_apps.clone());
             let (c, k, st) = (controls.clone(), sink.clone(), stop.clone());
-            threads.push(std::thread::Builder::new().name("audio".into()).spawn(move || audio::run(kbps, c, k, st)).unwrap());
+            threads.push(std::thread::Builder::new().name("audio".into()).spawn(move || audio::run(kbps, exclude, c, k, st)).unwrap());
         }
         Stream { stop, threads }
     }

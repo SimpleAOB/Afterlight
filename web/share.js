@@ -38,6 +38,7 @@ window.Share = (() => {
     $('#sh-key').value = [0, 1, 2, 4].includes(s.keyframe_secs) ? s.keyframe_secs : 0;
     $('#sh-audio').checked = s.audio;
     $('#sh-akbps').value = s.audio_kbps;
+    renderExcl();
     $('#sh-server').value = s.server;
     $('#sh-name').value = s.name;
     $('#sh-room').value = s.room;
@@ -49,12 +50,31 @@ window.Share = (() => {
 
   function syncLabels() {
     $('#sh-akbps').disabled = !s.audio;
+    $('#sh-excl').classList.toggle('off', !s.audio);
     const r = $('#sh-rate');
     paint(r);
     $('#sh-rate-v').textContent = `${mbps(s.bitrate_kbps)} Mbps`;
     const [lo, hi] = suggested(s.height, s.fps);
     const up = Math.ceil((s.bitrate_kbps / 1000) * Math.max(1, s.max_viewers) * 1.1);
     $('#sh-rate-hint').textContent = `${lo}–${hi} suggested · ${up} Mbps up at ${s.max_viewers}`;
+  }
+
+  // Apps left out of the stream's audio: chips, plus a picker of apps that
+  // have played sound (Discord always offered).
+  const appName = a => a.replace(/\.exe$/i, '');
+  function renderExcl() {
+    const ex = s.exclude_apps || [];
+    const taken = new Set(ex.map(a => a.toLowerCase()));
+    const seen = new Set();
+    const pick = [...(st.audio_apps || []), 'Discord.exe']
+      .filter(a => { const k = a.toLowerCase(); if (taken.has(k) || seen.has(k)) return false; seen.add(k); return true; })
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    $('#sh-excl').innerHTML =
+      ex.map(a => `<span class="chip">${esc(appName(a))}<button data-rm="${esc(a)}" aria-label="Remove ${esc(appName(a))}">×</button></span>`).join('') +
+      (pick.length || !ex.length ? `<select class="select short" id="sh-excl-add" aria-label="Add app">
+        <option value="">${ex.length ? 'Add…' : 'None'}</option>
+        ${pick.map(a => `<option value="${esc(a)}">${esc(appName(a))}</option>`).join('')}
+      </select>` : '');
   }
 
   function renderLive() {
@@ -178,6 +198,20 @@ window.Share = (() => {
     s.fps = +b.dataset.v;
     for (const x of $('#sh-fps').children) x.classList.toggle('on', x === b);
     syncLabels();
+    save(true);
+  });
+
+  $('#sh-excl').addEventListener('click', e => {
+    const b = e.target.closest('[data-rm]');
+    if (!b || !s) return;
+    s.exclude_apps = (s.exclude_apps || []).filter(a => a !== b.dataset.rm);
+    renderExcl();
+    save(true);
+  });
+  $('#sh-excl').addEventListener('change', e => {
+    if (e.target.id !== 'sh-excl-add' || !s || !e.target.value) return;
+    s.exclude_apps = [...(s.exclude_apps || []), e.target.value];
+    renderExcl();
     save(true);
   });
 

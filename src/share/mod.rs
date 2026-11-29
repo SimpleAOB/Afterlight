@@ -52,6 +52,9 @@ pub struct UiState {
     pub encoder: Option<EncoderInfo>,
     pub error: Option<String>,
     pub uptime_secs: u64,
+    /// Apps that have played sound, to pick from for exclude_apps.
+    #[serde(default)]
+    pub audio_apps: Vec<String>,
     /// False when the tray app isn't running (the window shows settings only).
     #[serde(default)]
     pub available: bool,
@@ -179,6 +182,7 @@ pub fn state() -> UiState {
         encoder,
         error,
         uptime_secs: uptime,
+        audio_apps: win::audio::audio_apps(),
         available: true,
     }
 }
@@ -199,6 +203,7 @@ pub fn offline_state() -> UiState {
         settings,
         monitors: win::capture::monitors().into_iter().map(|m| m.label).collect(),
         resolutions: settings::RESOLUTIONS.to_vec(),
+        audio_apps: win::audio::audio_apps(),
         ..Default::default()
     }
 }
@@ -230,7 +235,8 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
         || old.quality != settings.quality
         || old.keyframe_secs != settings.keyframe_secs
         || old.audio != settings.audio
-        || old.audio_kbps != settings.audio_kbps;
+        || old.audio_kbps != settings.audio_kbps
+        || old.exclude_apps != settings.exclude_apps;
     if net_changed {
         stop();
         return start();
