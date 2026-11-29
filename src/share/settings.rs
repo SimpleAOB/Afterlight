@@ -13,6 +13,9 @@ pub struct Settings {
     /// whoever opens it first and only lets the same owner take it back later
     /// (e.g. after a reconnect), so nobody else can hijack the room name.
     pub owner: String,
+    /// Your name: first part of the link and "<name> is live" in link
+    /// previews (letters, digits, '.', '-' and '_').
+    pub name: String,
     /// Room name in the link (letters, digits, - and _).
     pub room: String,
     /// Room password. It goes in the link, so anyone with the link can watch.
@@ -45,6 +48,7 @@ impl Default for Settings {
         Settings {
             server: DEFAULT_SERVER.into(),
             owner: random_secret(),
+            name: default_name(),
             room: random_room(),
             password: random_password(),
             height: 1080,
@@ -106,6 +110,10 @@ impl Settings {
         } else if !self.server.contains("://") {
             self.server = format!("https://{}", self.server);
         }
+        self.name = clean_name(&self.name);
+        if self.name.is_empty() {
+            self.name = default_name();
+        }
         self.room = self.room.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
         if self.room.is_empty() {
             self.room = random_room();
@@ -135,7 +143,7 @@ impl Settings {
         if self.server.is_empty() {
             return String::new();
         }
-        format!("{}/watch/{}#{}", self.server, self.room, self.password)
+        format!("{}/{}/{}#{}", self.server, self.name, self.room, self.password)
     }
 
     /// wss://host/ws for https://host, ws:// for http://.
@@ -150,6 +158,28 @@ impl Settings {
         } else {
             None
         }
+    }
+}
+
+/// Letters, digits, '.', '-' and '_' only (it's part of the link), at most 32.
+pub fn clean_name(s: &str) -> String {
+    let s: String = s
+        .trim()
+        .chars()
+        .map(|c| if c == ' ' { '_' } else { c })
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .take(32)
+        .collect();
+    s.trim_matches(|c| c == '.' || c == '_' || c == '-').to_string()
+}
+
+/// The Windows user name, as a first guess.
+fn default_name() -> String {
+    let n = clean_name(&std::env::var("USERNAME").unwrap_or_default());
+    if n.is_empty() {
+        "streamer".into()
+    } else {
+        n
     }
 }
 
@@ -181,7 +211,10 @@ mod tests {
         let mut s = Settings { server: "relay.example.com/".into(), ..Default::default() };
         s.sanitize();
         assert_eq!(s.server, "https://relay.example.com");
-        assert!(s.share_link().starts_with("https://relay.example.com/watch/"));
+        s.name = "Simple AOB!".into();
+        s.sanitize();
+        assert_eq!(s.name, "Simple_AOB");
+        assert!(s.share_link().starts_with(&format!("https://relay.example.com/Simple_AOB/{}#", s.room)));
         s.server = "http://lan:8080".into();
         s.sanitize();
         assert_eq!(s.server, "http://lan:8080");

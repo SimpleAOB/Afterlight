@@ -39,6 +39,7 @@ window.Share = (() => {
     $('#sh-audio').checked = s.audio;
     $('#sh-akbps').value = s.audio_kbps;
     $('#sh-server').value = s.server;
+    $('#sh-name').value = s.name;
     $('#sh-room').value = s.room;
     $('#sh-max').value = s.max_viewers;
     $('#sh-port').value = s.udp_port;
@@ -165,6 +166,7 @@ window.Share = (() => {
   bind('#sh-audio', 'audio', Boolean, true);
   bind('#sh-akbps', 'audio_kbps', Number, true);
   bind('#sh-server', 'server', v => v.trim(), false);
+  bind('#sh-name', 'name', v => v.trim(), false);
   bind('#sh-room', 'room', v => v.trim(), false);
   bind('#sh-max', 'max_viewers', v => Math.max(1, Math.min(20, Number(v) || 10)), false);
   bind('#sh-port', 'udp_port', v => Math.max(0, Math.min(65535, Number(v) || 0)), false);

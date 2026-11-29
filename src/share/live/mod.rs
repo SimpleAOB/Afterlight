@@ -102,6 +102,7 @@ impl Live {
             let cfg = signal::SignalConfig {
                 url,
                 owner: s.owner.clone(),
+                name: s.name.clone(),
                 room: s.room.clone(),
                 key: s.password.clone(),
                 max_viewers: s.max_viewers,

@@ -28,6 +28,8 @@ pub enum SigEvent {
 pub struct SignalConfig {
     pub url: String,
     pub owner: String,
+    /// Shown in link previews ("<name> is live").
+    pub name: String,
     pub room: String,
     pub key: String,
     pub max_viewers: u32,
@@ -77,7 +79,7 @@ fn session(
 ) -> Result<(), (String, bool)> {
     let (mut ws, _) = tungstenite::connect(cfg.url.as_str()).map_err(|e| (format!("Can't reach the server: {e}"), false))?;
     set_timeout(&mut ws, Duration::from_millis(20));
-    let hello = json!({ "t": "host", "owner": cfg.owner, "room": cfg.room, "key": cfg.key, "maxViewers": cfg.max_viewers });
+    let hello = json!({ "t": "host", "owner": cfg.owner, "name": cfg.name, "room": cfg.room, "key": cfg.key, "maxViewers": cfg.max_viewers });
     ws.send(Message::text(hello.to_string())).map_err(|e| (e.to_string(), false))?;
     // Anything queued for a previous connection is stale.
     while out.try_recv().is_ok() {}

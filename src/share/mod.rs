@@ -219,6 +219,7 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
         return Ok(());
     }
     let net_changed = old.server != settings.server
+        || old.name != settings.name
         || old.room != settings.room
         || old.password != settings.password
         || old.max_viewers != settings.max_viewers

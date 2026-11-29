@@ -73,7 +73,8 @@ token that has `read:packages`.
 ### Landing page and link previews
 
 `/` is a short page about Afterlight with a Download button. Watch links
-(`/watch/<room>`) get a link preview in Discord and other chats: "<room> is live"
+(`/<name>/<room>`, or the older `/watch/<room>`) get a link preview in Discord and
+other chats: "<name> is live"
 with a LIVE image while the stream is on, or a plain card when it isn't. The
 password after `#` never reaches the server, so it is never in a preview.
 

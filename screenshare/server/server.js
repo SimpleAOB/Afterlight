@@ -109,15 +109,20 @@ function common(req) {
   return { ORIGIN: o, DOWNLOAD_URL, REPO_URL, VERSION };
 }
 
-/** The watch page, with a link preview that says whether the room is live. */
-function watchPage(req, res, room) {
+/**
+ * The watch page, with a link preview that says whether the room is live.
+ * Links are /<name>/<room> (or the older /watch/<room>). The name shown is the
+ * one the host sent, so editing the link can't change it.
+ */
+function watchPage(req, res, room, urlName) {
   const r = rooms.get(room);
   const live = !!(r && r.host);
   const o = origin(req);
+  const who = (r && r.name) || urlName || room;
   sendPage(res, "watch.html", {
     ...common(req),
-    URL: `${o}/watch/${room}`,
-    OG_TITLE: live ? `${room} is live` : room,
+    URL: urlName ? `${o}/${urlName}/${room}` : `${o}/watch/${room}`,
+    OG_TITLE: live ? `${who} is live` : who,
     OG_DESC: live ? "Watch in your browser. No sign-up." : "Not live right now. The link works when the stream starts.",
     OG_IMAGE: live && r.thumb ? `${o}/live/${room}.jpg?v=${r.thumb.ver}` : `${o}/${live ? "og-live" : "og"}.png`,
     THEME: live ? "#e5484d" : "#5b8cff",
@@ -145,6 +150,8 @@ const server = http.createServer((req, res) => {
   }
   const watch = /^\/watch\/([A-Za-z0-9_-]{1,40})\/?$/.exec(p);
   if (watch) return watchPage(req, res, watch[1]);
+  const named = /^\/([A-Za-z0-9._-]{1,32})\/([A-Za-z0-9_-]{1,40})\/?$/.exec(p);
+  if (named) return watchPage(req, res, named[2], named[1]);
   if (/^\/[a-z0-9_-]+\.(js|css|svg|ico|png|jpg|webp)$/.test(p)) return sendFile(res, p.slice(1));
   res.writeHead(404, { "content-type": "text/plain" });
   res.end("Not found");
@@ -242,7 +249,7 @@ let nextId = 1;
 function getRoom(name) {
   let r = rooms.get(name);
   if (!r) {
-    r = { host: null, owner: null, key: null, maxViewers: MAX_VIEWERS, viewers: new Map(), hostLeftAt: 0, thumb: null, thumbAt: 0 };
+    r = { host: null, owner: null, key: null, maxViewers: MAX_VIEWERS, viewers: new Map(), hostLeftAt: 0, thumb: null, thumbAt: 0, name: null };
     rooms.set(name, r);
   }
   return r;
@@ -268,6 +275,9 @@ function safeEqual(a, b) {
 }
 
 const validRoom = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{1,40}$/.test(s);
+/** The host's name for previews: same rules as the app (it's part of the link). */
+const hostName = (s) =>
+  (typeof s === "string" ? s : "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 32) || null;
 const cleanName = (s) =>
   (typeof s === "string" ? s : "").replace(/[\u0000-\u001f<>]/g, "").trim().slice(0, 32) || "Viewer";
 
@@ -323,6 +333,7 @@ function hello(ws, msg) {
     }
     const room = getRoom(msg.room);
     room.owner = msg.owner;
+    room.name = hostName(msg.name);
     if (room.host && room.host !== ws) {
       send(room.host, { t: "error", code: "replaced", msg: "Room opened again elsewhere." });
       room.host.close(4002, "replaced");
