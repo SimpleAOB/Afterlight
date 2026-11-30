@@ -23,6 +23,7 @@ mod d3d;
 mod game_tag;
 mod loudness;
 mod mf;
+mod raw_hotkey;
 mod replay;
 mod session_watch;
 mod shrink;
@@ -441,8 +442,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe {
         match msg {
             WM_HOTKEY if wp.0 as i32 == HOTKEY_ID => {
-                save_clip();
+                if raw_hotkey::trigger() {
+                    save_clip();
+                }
                 LRESULT(0)
+            }
+            // Same hotkey via raw input: still works when a game in front
+            // turns off app hotkeys (League of Legends does).
+            WM_INPUT => {
+                if raw_hotkey::on_input(lp) {
+                    log!("Hotkey seen via raw input");
+                    save_clip();
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_TRAY => {
                 match (lp.0 as u32) & 0xFFFF {
@@ -658,6 +670,7 @@ fn main() -> Result<()> {
         )?;
         HWND_RAW.store(hwnd.0 as isize, Ordering::Relaxed);
         add_tray(hwnd);
+        raw_hotkey::register(hwnd);
 
         if !register_hotkey(hwnd, user_settings::current().hotkey) {
             log!("Hotkey {} is taken by another app", hotkey_label());

@@ -1,16 +1,23 @@
-// The Share page: go live, the link, viewers, stream and connection settings.
+// The Share page: go live, the link, viewers, picture/sound and advanced settings.
 // The share itself runs in the tray process; these commands reach it over a
-// pipe (src/ui/commands.rs, share_*). Uses $, esc, invoke, toast from app.js.
+// pipe (src/ui/commands.rs, share_*). Uses $, esc, invoke, toast, run from app.js.
 'use strict';
 
 window.Share = (() => {
   const RES = { 0: 'Native', 1440: '1440p', 1080: '1080p', 900: '900p', 720: '720p', 540: '540p' };
+  // Quality presets; anything else shows as Custom.
+  const PRESETS = [
+    { label: '720p', height: 720, fps: 60, kbps: 4500 },
+    { label: '1080p', height: 1080, fps: 60, kbps: 8000 },
+    { label: '1440p', height: 1440, fps: 60, kbps: 14000 },
+  ];
   let st = null;        // last share_state
   let s = null;         // settings being edited
   let saveTimer = 0;
   let editing = false;
   let visible = false;
   let pollTimer = 0;
+  let custom = false;   // Custom picked by hand (keeps the details open)
 
   const mbps = k => (k / 1000).toFixed(k % 1000 ? 1 : 0);
   function uptime(sec) {
@@ -25,6 +32,8 @@ window.Share = (() => {
     return [Math.round(base * f * 0.75 * 2) / 2, Math.round(base * f * 1.25 * 2) / 2];
   }
   const paint = el => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min)) * 100 + '%');
+  const presets = () => PRESETS.filter(p => !st || st.resolutions.includes(p.height));
+  const presetOf = () => presets().findIndex(p => p.height === s.height && p.fps === s.fps && p.kbps === s.bitrate_kbps);
 
   // ------------------------------------------------------------ render
   function fillForm() {
@@ -32,6 +41,7 @@ window.Share = (() => {
     $('#sh-height').value = s.height;
     $('#sh-monitor').innerHTML = st.monitors.map((m, i) => `<option value="${i}">${esc(m)}</option>`).join('');
     $('#sh-monitor').value = Math.min(s.monitor, Math.max(0, st.monitors.length - 1));
+    $('#sh-preset').innerHTML = presets().map((p, i) => `<button data-i="${i}">${p.label}</button>`).join('') + '<button data-i="-1">Custom</button>';
     for (const b of $('#sh-fps').children) b.classList.toggle('on', +b.dataset.v === s.fps);
     $('#sh-rate').value = s.bitrate_kbps;
     $('#sh-quality').value = s.quality >= 75 ? 100 : s.quality >= 25 ? 50 : 0;
@@ -50,31 +60,61 @@ window.Share = (() => {
 
   function syncLabels() {
     $('#sh-akbps').disabled = !s.audio;
-    $('#sh-excl').classList.toggle('off', !s.audio);
+    $('#sh-excl-row').classList.toggle('off', !s.audio);
+
+    const pi = presetOf();
+    const isCustom = custom || pi < 0;
+    for (const b of $('#sh-preset').children) b.classList.toggle('on', isCustom ? b.dataset.i === '-1' : +b.dataset.i === pi);
+    $('#sh-custom').hidden = !isCustom;
+    const up = Math.ceil((s.bitrate_kbps / 1000) * Math.max(1, s.max_viewers) * 1.1);
+    $('#sh-q-hint').textContent = `${RES[s.height] || s.height + 'p'} · ${s.fps} fps · ${mbps(s.bitrate_kbps)} Mbps`;
+    $('#sh-q-hint').title = `About ${up} Mbps upload with ${s.max_viewers} viewers`;
+
     const r = $('#sh-rate');
     paint(r);
     $('#sh-rate-v').textContent = `${mbps(s.bitrate_kbps)} Mbps`;
     const [lo, hi] = suggested(s.height, s.fps);
-    const up = Math.ceil((s.bitrate_kbps / 1000) * Math.max(1, s.max_viewers) * 1.1);
     $('#sh-rate-hint').textContent = `${lo}–${hi} suggested · ${up} Mbps up at ${s.max_viewers}`;
+    renderLink();
   }
 
-  // Apps left out of the stream's audio: chips, plus a picker of apps that
-  // have played sound (Discord always offered).
+  // The link, readable: host/name/room, password hidden.
+  function renderLink() {
+    const server = (s?.server || '').replace(/\/+$/, '');
+    const view = $('#sh-linkview');
+    if (!server) { view.textContent = 'Set a server under Advanced'; return; }
+    const host = server.replace(/^https?:\/\//, '');
+    view.innerHTML = `${esc(host)}/<b>${esc(s.name || '')}</b>/<b>${esc(s.room || '')}</b><i>#••••</i>`;
+  }
+
+  // Apps that have played sound (Discord always listed), each with a switch:
+  // on = heard on stream, off = left out (exclude_apps).
   const appName = a => a.replace(/\.exe$/i, '');
+  const HUES = [210, 265, 330, 20, 45, 150, 185];
+  const hue = a => HUES[[...a.toLowerCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
+  const added = [];   // typed in this session; stay listed after turning back on
   function renderExcl() {
     const ex = s.exclude_apps || [];
-    const taken = new Set(ex.map(a => a.toLowerCase()));
+    const out = new Set(ex.map(a => a.toLowerCase()));
     const seen = new Set();
-    const pick = [...(st.audio_apps || []), 'Discord.exe']
-      .filter(a => { const k = a.toLowerCase(); if (taken.has(k) || seen.has(k)) return false; seen.add(k); return true; })
+    const apps = [...ex, ...added, ...(st.audio_apps || []), 'Discord.exe']
+      .filter(a => { const k = a.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
       .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    $('#sh-excl').innerHTML =
-      ex.map(a => `<span class="chip">${esc(appName(a))}<button data-rm="${esc(a)}" aria-label="Remove ${esc(appName(a))}">×</button></span>`).join('') +
-      (pick.length || !ex.length ? `<select class="select short" id="sh-excl-add" aria-label="Add app">
-        <option value="">${ex.length ? 'Add…' : 'None'}</option>
-        ${pick.map(a => `<option value="${esc(a)}">${esc(appName(a))}</option>`).join('')}
-      </select>` : '');
+    $('#sh-excl').innerHTML = apps.map(a => {
+      const off = out.has(a.toLowerCase()), n = appName(a);
+      return `<label class="app${off ? ' out' : ''}" title="${esc(a)}">
+        <span class="app-ico" style="--h:${hue(a)}">${esc(n.charAt(0).toUpperCase())}</span>
+        <span class="app-txt"><b>${esc(n)}</b><span>${off ? 'Left out' : 'Heard'}</span></span>
+        <span class="switch sm"><input type="checkbox" data-app="${esc(a)}" ${off ? '' : 'checked'} aria-label="${esc(n)} on stream"><span></span></span>
+      </label>`;
+    }).join('');
+  }
+  function setOut(app, leaveOut) {
+    const k = app.toLowerCase();
+    const rest = (s.exclude_apps || []).filter(a => a.toLowerCase() !== k);
+    s.exclude_apps = leaveOut ? [...rest, app] : rest;
+    renderExcl();
+    save(true);
   }
 
   function renderLive() {
@@ -87,16 +127,29 @@ window.Share = (() => {
     }
     $('#sh-pill').textContent = label;
     $('#sh-pill').className = 'pill ' + cls;
-    $('#sh-uptime').textContent = live ? uptime(st.uptime_secs) : '';
+    $('#sh-hero').classList.toggle('is-live', cls === 'live');
+    $('#sh-hero').classList.toggle('is-wait', cls === 'wait');
     $('#rail-live').hidden = !live;
     $('#rail-live').className = 'live-dot ' + cls;
+
+    const viewers = status?.viewers || [];
+    const watching = viewers.filter(v => v.state === 'watching').length;
+    const enc = st.encoder;
+    if (live) {
+      $('#sh-headline').textContent = uptime(st.uptime_secs);
+      $('#sh-sub').textContent = [
+        `${watching} watching`,
+        enc ? `${enc.width}×${enc.height} · ${enc.fps.toFixed(0)} fps · ${mbps(enc.kbps)} Mbps` + (enc.dropped ? ` · ${enc.dropped} skipped` : '') : null,
+      ].filter(Boolean).join(' · ');
+    } else {
+      $('#sh-headline').textContent = 'Not live';
+      $('#sh-sub').textContent = 'Friends can open the link once you go live';
+    }
 
     const go = $('#sh-go');
     go.textContent = live ? 'Stop' : 'Go live';
     go.classList.toggle('stop', live);
     go.disabled = false;
-
-    $('#sh-link').value = st.link;
     $('#sh-copy').disabled = !st.link;
 
     const problems = [];
@@ -107,12 +160,7 @@ window.Share = (() => {
     banner.textContent = problems.join(' ');
     banner.classList.toggle('info', !!(status?.state === 'connecting' && !st.error));
 
-    const enc = st.encoder;
-    $('#sh-enc').hidden = !enc;
-    if (enc) $('#sh-enc').textContent = `Sending ${enc.width}×${enc.height} · ${enc.fps.toFixed(0)} fps · ${mbps(enc.kbps)} Mbps` + (enc.dropped ? ` · ${enc.dropped} skipped` : '');
-
-    const viewers = status?.viewers || [];
-    const watching = viewers.filter(v => v.state === 'watching').length;
+    $('#sh-viewers-card').hidden = !live;
     $('#sh-count').textContent = live ? `${watching} / ${s.max_viewers}` : '';
     $('#sh-viewers').innerHTML = viewers.length
       ? viewers.map(v => `<div class="viewer">
@@ -122,7 +170,7 @@ window.Share = (() => {
             : 'Connecting…')}</span></div>
           <button class="btn ghost small" data-kick="${esc(v.id)}">Remove</button>
         </div>`).join('')
-      : `<div class="none">${live ? 'Nobody yet' : 'Not live'}</div>`;
+      : `<div class="none">Nobody yet</div>`;
 
     $('#sh-net').textContent = status ? `UDP ${status.udp_port}` + (status.public_addr ? ` · ${status.public_addr}` : '') : '';
   }
@@ -192,6 +240,21 @@ window.Share = (() => {
   bind('#sh-port', 'udp_port', v => Math.max(0, Math.min(65535, Number(v) || 0)), false);
   bind('#sh-preview', 'link_preview', Boolean, true);
 
+  $('#sh-preset').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || !s) return;
+    const i = +b.dataset.i;
+    if (i < 0) { custom = true; syncLabels(); return; }
+    const p = presets()[i];
+    custom = false;
+    Object.assign(s, { height: p.height, fps: p.fps, bitrate_kbps: p.kbps });
+    $('#sh-height').value = s.height;
+    $('#sh-rate').value = s.bitrate_kbps;
+    for (const x of $('#sh-fps').children) x.classList.toggle('on', +x.dataset.v === s.fps);
+    syncLabels();
+    save(true);
+  });
+
   $('#sh-fps').addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b || !s) return;
@@ -201,18 +264,19 @@ window.Share = (() => {
     save(true);
   });
 
-  $('#sh-excl').addEventListener('click', e => {
-    const b = e.target.closest('[data-rm]');
-    if (!b || !s) return;
-    s.exclude_apps = (s.exclude_apps || []).filter(a => a !== b.dataset.rm);
-    renderExcl();
-    save(true);
-  });
   $('#sh-excl').addEventListener('change', e => {
-    if (e.target.id !== 'sh-excl-add' || !s || !e.target.value) return;
-    s.exclude_apps = [...(s.exclude_apps || []), e.target.value];
-    renderExcl();
-    save(true);
+    const box = e.target.closest('[data-app]');
+    if (box && s) setOut(box.dataset.app, !box.checked);
+  });
+  $('#sh-excl-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const el = $('#sh-excl-name');
+    let v = el.value.trim().replace(/^.*[\\/]/, '');
+    if (!v || !s) return;
+    if (!/\.exe$/i.test(v)) v += '.exe';
+    el.value = '';
+    added.push(v);
+    setOut(v, true);
   });
 
   $('#sh-go').addEventListener('click', async () => {
@@ -233,15 +297,30 @@ window.Share = (() => {
     await refresh();
   });
 
+  let copiedTimer = 0;
   $('#sh-copy').addEventListener('click', () => {
-    if (st?.link) run(invoke('copy_text', { text: st.link }), 'Link copied').catch(() => {});
+    if (!st?.link) return;
+    run(invoke('copy_text', { text: st.link }), 'Link copied').then(() => {
+      const b = $('#sh-copy');
+      b.classList.add('copied');
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => b.classList.remove('copied'), 1500);
+    }).catch(() => {});
+  });
+
+  $('#sh-edit').addEventListener('click', () => {
+    const box = $('#sh-linkedit');
+    box.hidden = !box.hidden;
+    $('#sh-edit').textContent = box.hidden ? 'Edit link' : 'Done';
+    $('#sh-edit').setAttribute('aria-expanded', String(!box.hidden));
+    if (!box.hidden) $('#sh-name').focus();
   });
 
   $('#sh-newlink').addEventListener('click', async () => {
     if (!s) return;
     s.password = await invoke('share_new_password');
     save(true);
-    toast(st?.live ? 'New link. Old one stops working.' : 'New link');
+    toast(st?.live ? 'New password. Old link stops working.' : 'New password');
   });
 
   $('#sh-viewers').addEventListener('click', e => {

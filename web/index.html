@@ -70,118 +70,141 @@
   <!-- Share -->
   <section class="page" id="page-share" hidden>
     <header class="topbar">
-      <div class="crumbs">
-        <h1>Share</h1>
-        <span class="pill" id="sh-pill">Offline</span>
-        <span class="sub" id="sh-uptime"></span>
-      </div>
-      <div class="tools">
-        <button class="btn primary golive" id="sh-go">Go live</button>
-      </div>
+      <div class="crumbs"><h1>Share</h1></div>
     </header>
     <main class="scroll">
-      <div class="sheet">
+      <div class="sheet share">
         <div class="banner" id="sh-banner" hidden></div>
-        <div class="cols">
-          <div class="col">
-            <section class="card">
-              <h2>Link</h2>
-              <div class="linkrow">
-                <input class="text mono" id="sh-link" readonly>
-                <button class="btn" id="sh-copy">Copy</button>
+
+        <section class="hero" id="sh-hero">
+          <div class="hero-top">
+            <div class="hero-state">
+              <span class="pill" id="sh-pill">Offline</span>
+              <div class="hero-text">
+                <b id="sh-headline">Not live</b>
+                <span id="sh-sub"></span>
               </div>
-              <button class="linkbtn" id="sh-newlink">New link</button>
-            </section>
-            <section class="card">
-              <h2>Viewers <span class="count" id="sh-count"></span></h2>
-              <div class="viewers" id="sh-viewers"></div>
-            </section>
-            <section class="card">
-              <h2>Connection</h2>
-              <div class="row">
-                <div class="label"><b>Server</b></div>
-                <input class="text grow2" id="sh-server" placeholder="https://afterlight.simpleaob.com" spellcheck="false" autocomplete="off">
-              </div>
-              <div class="row">
-                <div class="label"><b>Name</b><span>Shown in the link and previews</span></div>
-                <input class="text grow2" id="sh-name" maxlength="32" spellcheck="false" autocomplete="off">
-              </div>
-              <div class="row">
-                <div class="label"><b>Room</b></div>
-                <input class="text grow2" id="sh-room" maxlength="40" spellcheck="false" autocomplete="off">
-              </div>
-              <div class="row">
-                <div class="label"><b>Most viewers</b></div>
-                <input class="text num" id="sh-max" type="number" min="1" max="20">
-              </div>
-              <div class="row">
-                <div class="label"><b>UDP port</b><span>0 = any</span></div>
-                <input class="text num" id="sh-port" type="number" min="0" max="65535">
-              </div>
-              <div class="row">
-                <div class="label"><b>Frame in link previews</b><span>Anyone with the room name can see it</span></div>
-                <label class="switch"><input type="checkbox" id="sh-preview"><span></span></label>
-              </div>
-              <p class="note" id="sh-net"></p>
-            </section>
+            </div>
+            <button class="btn primary golive" id="sh-go">Go live</button>
           </div>
-          <div class="col">
-            <section class="card">
-              <h2>Stream</h2>
-              <p class="note enc" id="sh-enc" hidden></p>
-              <div class="row">
-                <div class="label"><b>Monitor</b></div>
-                <select class="select" id="sh-monitor"></select>
-              </div>
-              <div class="row">
-                <div class="label"><b>Resolution</b></div>
-                <select class="select" id="sh-height"></select>
-              </div>
-              <div class="row">
-                <div class="label"><b>Frame rate</b></div>
-                <div class="seg" id="sh-fps"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
-              </div>
-              <div class="row">
-                <div class="label"><b>Bitrate</b><span id="sh-rate-hint"></span></div>
-                <div class="slider-wrap">
-                  <input type="range" id="sh-rate" min="1000" max="30000" step="500" aria-label="Bitrate">
-                  <output id="sh-rate-v">8 Mbps</output>
-                </div>
-              </div>
-              <div class="row">
-                <div class="label"><b>Encoder</b></div>
-                <select class="select" id="sh-quality">
-                  <option value="0">Fastest</option>
-                  <option value="50">Balanced</option>
-                  <option value="100">Best quality</option>
-                </select>
-              </div>
-              <div class="row">
-                <div class="label"><b>Keyframes</b></div>
-                <select class="select" id="sh-key">
-                  <option value="0">Auto</option>
-                  <option value="1">Every 1 s</option>
-                  <option value="2">Every 2 s</option>
-                  <option value="4">Every 4 s</option>
-                </select>
-              </div>
-              <div class="row">
-                <div class="label"><b>System audio</b></div>
-                <select class="select short" id="sh-akbps">
-                  <option value="64">64 kbps</option>
-                  <option value="96">96 kbps</option>
-                  <option value="128">128 kbps</option>
-                  <option value="192">192 kbps</option>
-                </select>
-                <label class="switch"><input type="checkbox" id="sh-audio"><span></span></label>
-              </div>
-              <div class="row">
-                <div class="label"><b>Leave out</b><span>Apps not heard on stream</span></div>
-                <div class="chips" id="sh-excl"></div>
-              </div>
-            </section>
+
+          <div class="linkbox">
+            <div class="linkview" id="sh-linkview" title="Anyone with this link can watch"></div>
+            <button class="btn" id="sh-copy">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>
+              Copy link
+            </button>
           </div>
-        </div>
+          <div class="linkacts">
+            <button class="linkbtn" id="sh-edit" aria-expanded="false">Edit link</button>
+            <button class="linkbtn" id="sh-newlink">New password</button>
+          </div>
+          <div class="linkedit" id="sh-linkedit" hidden>
+            <label class="field"><span>Name</span><input class="text" id="sh-name" maxlength="32" spellcheck="false" autocomplete="off"></label>
+            <label class="field"><span>Room</span><input class="text" id="sh-room" maxlength="40" spellcheck="false" autocomplete="off"></label>
+          </div>
+        </section>
+
+        <section class="card" id="sh-viewers-card" hidden>
+          <h2>Watching <span class="count" id="sh-count"></span></h2>
+          <div class="viewers" id="sh-viewers"></div>
+        </section>
+
+        <section class="card">
+          <h2>Picture</h2>
+          <div class="row">
+            <div class="label"><b>Monitor</b></div>
+            <select class="select" id="sh-monitor"></select>
+          </div>
+          <div class="row">
+            <div class="label"><b>Quality</b><span id="sh-q-hint"></span></div>
+            <div class="seg" id="sh-preset"></div>
+          </div>
+          <div class="custom" id="sh-custom" hidden>
+            <div class="row">
+              <div class="label"><b>Resolution</b></div>
+              <select class="select short" id="sh-height"></select>
+            </div>
+            <div class="row">
+              <div class="label"><b>Frame rate</b></div>
+              <div class="seg" id="sh-fps"><button data-v="30">30 fps</button><button data-v="60">60 fps</button></div>
+            </div>
+            <div class="row">
+              <div class="label"><b>Bitrate</b><span id="sh-rate-hint"></span></div>
+              <div class="slider-wrap">
+                <input type="range" id="sh-rate" min="1000" max="30000" step="500" aria-label="Bitrate">
+                <output id="sh-rate-v">8 Mbps</output>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Sound</h2>
+          <div class="row">
+            <div class="label"><b>System audio</b></div>
+            <label class="switch"><input type="checkbox" id="sh-audio"><span></span></label>
+          </div>
+          <div class="row stack" id="sh-excl-row">
+            <div class="label"><b>Apps</b><span>Turn off to leave an app out</span></div>
+            <div class="apps" id="sh-excl"></div>
+            <form class="app-add" id="sh-excl-form" autocomplete="off">
+              <input class="text" id="sh-excl-name" placeholder="Other app, e.g. Voicemod.exe" spellcheck="false">
+              <button class="btn" type="submit">Leave out</button>
+            </form>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Privacy</h2>
+          <div class="row">
+            <div class="label"><b>Frame in link previews</b><span>Visible to anyone with the room name</span></div>
+            <label class="switch"><input type="checkbox" id="sh-preview"><span></span></label>
+          </div>
+          <div class="row">
+            <div class="label"><b>Most viewers</b></div>
+            <input class="text num" id="sh-max" type="number" min="1" max="20">
+          </div>
+        </section>
+
+        <details class="card more" id="sh-more">
+          <summary><h2>Advanced</h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary>
+          <div class="row">
+            <div class="label"><b>Encoder</b></div>
+            <select class="select short" id="sh-quality">
+              <option value="0">Fastest</option>
+              <option value="50">Balanced</option>
+              <option value="100">Best quality</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="label"><b>Keyframes</b></div>
+            <select class="select short" id="sh-key">
+              <option value="0">Auto</option>
+              <option value="1">Every 1 s</option>
+              <option value="2">Every 2 s</option>
+              <option value="4">Every 4 s</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="label"><b>Audio bitrate</b></div>
+            <select class="select short" id="sh-akbps">
+              <option value="64">64 kbps</option>
+              <option value="96">96 kbps</option>
+              <option value="128">128 kbps</option>
+              <option value="192">192 kbps</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="label"><b>Server</b></div>
+            <input class="text grow2" id="sh-server" placeholder="https://afterlight.simpleaob.com" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="row">
+            <div class="label"><b>UDP port</b><span>0 = any</span></div>
+            <input class="text num" id="sh-port" type="number" min="0" max="65535">
+          </div>
+          <p class="note" id="sh-net"></p>
+        </details>
       </div>
     </main>
   </section>
