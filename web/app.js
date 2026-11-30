@@ -7,7 +7,21 @@ const TAURI = window.__TAURI__;
 const invoke = TAURI ? (cmd, args) => TAURI.core.invoke(cmd, args) : (cmd, args) => window.MockApi.invoke(cmd, args);
 // Files are served by the app's own clip:// protocol (range requests + CORS, so
 // <video> can seek and thumbnails can be drawn to a canvas).
-const fileUrl = p => (!p ? '' : TAURI ? TAURI.core.convertFileSrc(p, 'clip') : window.MockApi.fileUrl(p));
+const fileUrl = p => (!p ? '' : TAURI ? TAURI.core.convertFileSrc(p, 'clip') + clipVersion(p) : window.MockApi.fileUrl(p));
+// A clip's address changes with its size, so once the AV1 shrink has swapped
+// the file in, WebView2 loads it fresh instead of mixing in cached H.264 bytes.
+function clipVersion(p) {
+  if (!/\.mp4$/i.test(p)) return '';
+  const c = state.lib.clips.find(x => x.path === p);
+  return c?.size ? `?v=${c.size}` : '';
+}
+// Tells the tray app which clip the player / trim view has open, so the AV1
+// shrink waits to replace that file until it's closed.
+function trackViewing(slot, v, path) {
+  const set = p => TAURI && invoke('set_viewing', { slot, path: p }).catch(() => {});
+  v.addEventListener('loadstart', () => set(v.getAttribute('src') ? path() : null));
+  v.addEventListener('emptied', () => { if (!v.getAttribute('src')) set(null); });
+}
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -26,6 +40,8 @@ const ICON = {
   ext: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>',
   scissors: '<svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
+  starOn: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" class="fill"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
 };
 
@@ -227,7 +243,8 @@ function renderClips() {
     const parts = [showGame ? esc(c.game) : null, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps}` : ''), c.av1 ? 'AV1' : null, c.renamed ? esc(c.stem) : null].filter(Boolean);
     return `<button class="clip${state.selected === c.stem ? ' sel' : ''}" data-stem="${esc(c.stem)}">
       <div class="thumb${c.thumb ? '' : ' loading'}" ${thumb}>
-        ${c.croppedFrom ? `<span class="badge">${ICON.scissors}Cropped</span>` : ''}
+        ${c.croppedFrom ? `<span class="badge">${ICON.scissors}Trimmed</span>` : ''}
+        <span class="fav${c.favorite ? ' on' : ''}" title="${c.favorite ? 'Unfavorite' : 'Favorite'}">${c.favorite ? ICON.starOn : ICON.star}</span>
         <span class="playglyph">${ICON.play}</span><span class="dur">${fmtLen(c.duration)}</span>
       </div>
       <div class="info">
@@ -311,6 +328,7 @@ $('#clips').addEventListener('click', e => {
   const el = e.target.closest('.clip');
   if (!el) return;
   select(el.dataset.stem);
+  if (e.target.closest('.fav')) return toggleFavorite(el.dataset.stem);
   openPlayer(el.dataset.stem);
 });
 $('#clips').addEventListener('focusin', e => {
@@ -341,10 +359,28 @@ window.addEventListener('blur', hideMenu);
 window.addEventListener('resize', hideMenu);
 $('#main').addEventListener('scroll', hideMenu);
 
+// Favorites are never deleted by the storage limit.
+async function toggleFavorite(stem) {
+  const c = clipBy(stem);
+  if (!c) return;
+  c.favorite = !c.favorite;
+  renderClips();
+  syncPlayerFav();
+  try {
+    await invoke('set_favorite', { path: c.path, on: c.favorite });
+  } catch (e) {
+    c.favorite = !c.favorite;
+    renderClips();
+    syncPlayerFav();
+    toast(String(e), true);
+  }
+}
+
 function clipMenuItems(c) {
   return [
     { label: 'Play', icon: ICON.play, key: 'Enter', run: () => openPlayer(c.stem) },
-    { label: 'Crop…', icon: ICON.crop, run: () => openCrop(c.stem) },
+    { label: c.favorite ? 'Unfavorite' : 'Favorite', icon: c.favorite ? ICON.starOn : ICON.star, key: 'F', run: () => toggleFavorite(c.stem) },
+    { label: 'Trim…', icon: ICON.scissors, key: 'T', run: () => openCrop(c.stem) },
     { label: 'Rename…', icon: ICON.rename, key: 'F2', run: () => renameClip(c.stem) },
     '-',
     { label: 'Copy file', icon: ICON.copy, key: 'Ctrl+C', run: () => run(invoke('copy_file', { path: c.path }), 'Copied') },
@@ -396,6 +432,7 @@ function closeDialog(id) {
   $('#' + id).hidden = true;
   if (id === 'player') player.stop();
   if (id === 'crop') crop.stop();
+  if (id === 'confirm' && confirmCancel) { const f = confirmCancel; confirmCancel = null; f(); }
 }
 const topDialog = () => [...dialogs].reverse().find(id => !$('#' + id).hidden);
 for (const id of dialogs) {
@@ -450,9 +487,12 @@ function renameGame(raw) {
 
 // delete
 let confirmOk = null;
+let confirmCancel = null; // run when the confirm dialog closes without OK
 function deleteClip(stem) {
   const c = clipBy(stem);
   $('#confirm-title').textContent = 'Delete this clip?';
+  $('#confirm-ok').textContent = 'Move to Recycle Bin';
+  confirmCancel = null;
   $('#confirm-text').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} (${fmtSize(c.size)})`;
   confirmOk = async () => {
     const idx = state.visible.findIndex(x => x.stem === stem);
@@ -467,6 +507,7 @@ function deleteClip(stem) {
   $('#confirm-ok').focus();
 }
 $('#confirm-ok').addEventListener('click', async () => {
+  confirmCancel = null;
   closeDialog('confirm');
   try { await confirmOk?.(); } catch { /* toast shown */ }
 });
@@ -481,6 +522,7 @@ const player = {
     this.stem = stem;
     select(stem);
     $('#player-title').textContent = c.renamed ? c.stem : whenLabel(c.key);
+    syncPlayerFav();
     $('#player-sub').textContent = [c.game, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps} fps` : ''), fmtLen(c.duration), fmtSize(c.size)].filter(Boolean).join(' · ');
     this.v.src = fileUrl(c.path);
     this.v.play().catch(() => {});
@@ -495,6 +537,14 @@ const player = {
   },
   stop() { this.v.pause(); this.v.removeAttribute('src'); this.v.load(); },
 };
+function syncPlayerFav() {
+  const c = clipBy(player.stem), b = $('#player-fav');
+  if (!c || !b) return;
+  b.classList.toggle('on', !!c.favorite);
+  b.innerHTML = c.favorite ? ICON.starOn : ICON.star;
+  b.title = c.favorite ? 'Unfavorite (F)' : 'Favorite (F)';
+}
+$('#player-fav').addEventListener('click', () => toggleFavorite(player.stem));
 function openPlayer(stem) {
   openDialog('player');
   player.load(stem);
@@ -503,6 +553,7 @@ const pv = player.v;
 const syncPlay = () => $('#player .dialog').classList.toggle('playing', !pv.paused);
 pv.addEventListener('play', syncPlay);
 pv.addEventListener('pause', syncPlay);
+trackViewing('player', pv, () => clipBy(player.stem)?.path || null);
 pv.addEventListener('timeupdate', drawScrub);
 pv.addEventListener('loadedmetadata', drawScrub);
 pv.addEventListener('click', () => (pv.paused ? pv.play() : pv.pause()));
@@ -603,7 +654,8 @@ const crop = {
     $('#c-start').textContent = fmtTime(this.start);
     $('#c-end').textContent = fmtTime(this.end);
     $('#c-len').textContent = fmtTime(this.end - this.start);
-    $('#crop-save').disabled = this.end - this.start < 0.5 || (this.start < 0.05 && this.end > this.dur - 0.05);
+    const same = this.end - this.start < 0.5 || (this.start < 0.05 && this.end > this.dur - 0.05);
+    if (!this.saving) $('#crop-save').disabled = $('#crop-replace').disabled = same;
   },
   seek(t) {
     // fastSeek jumps to the nearest keyframe while dragging, which is what makes scrubbing feel instant.
@@ -630,6 +682,7 @@ const cv = crop.v;
 const syncCropPlay = () => $('#crop-pp').classList.toggle('playing', !cv.paused);
 cv.addEventListener('play', syncCropPlay);
 cv.addEventListener('pause', syncCropPlay);
+trackViewing('crop', cv, () => clipBy(crop.stem)?.path || null);
 cv.addEventListener('click', () => (cv.paused ? crop.play() : cv.pause()));
 $('#crop-pp').addEventListener('click', () => (cv.paused ? crop.play() : cv.pause()));
 function handleDrag(el, which) {
@@ -684,25 +737,41 @@ $('#timeline').addEventListener('pointerdown', e => {
   tl.addEventListener('pointermove', move);
   tl.addEventListener('pointerup', up);
 });
-$('#crop-save').addEventListener('click', async () => {
+async function saveTrim(replace) {
   const c = clipBy(crop.stem);
-  const btn = $('#crop-save');
-  btn.disabled = true;
+  const btn = $(replace ? '#crop-replace' : '#crop-save');
+  const label = btn.textContent;
+  crop.saving = true;
+  $('#crop-save').disabled = $('#crop-replace').disabled = true;
   btn.textContent = 'Saving…';
+  const { start, end } = crop;
+  // Let go of the file so it can be replaced.
+  if (replace) crop.stop();
   try {
-    const r = await invoke('crop_clip', { path: c.path, start: crop.start, end: crop.end });
+    const r = await invoke('crop_clip', { path: c.path, start, end, replace });
     closeDialog('crop');
-    toast(`Saved a ${fmtLen(r.duration)} clip`);
+    toast(replace ? `Trimmed to ${fmtLen(r.duration)}` : `Saved a ${fmtLen(r.duration)} clip`);
     await loadLibrary();
     select(r.stem);
     document.querySelector(`.clip[data-stem="${CSS.escape(r.stem)}"]`)?.scrollIntoView({ block: 'nearest' });
   } catch (e) {
-    toast(`Couldn't crop: ${e}`, true);
+    toast(`Couldn't trim: ${e}`, true);
+    if (replace && !$('#crop').hidden) { crop.load(c.stem, start); crop.start = start; crop.end = end; cancelAnimationFrame(crop.raf); crop.tick(); }
   } finally {
-    btn.textContent = 'Save as new clip';
-    btn.disabled = false;
+    btn.textContent = label;
+    crop.saving = false;
+    crop.draw();
   }
-});
+}
+$('#crop-save').addEventListener('click', () => saveTrim(false));
+$('#crop-replace').addEventListener('click', () => saveTrim(true));
+// I / O: set start / end at the playhead (start snaps to a keyframe).
+function markAt(which) {
+  const t = cv.currentTime || crop.mockT || 0;
+  if (which === 'start') crop.start = Math.max(0, Math.min(crop.snap(t), crop.end - 0.5));
+  else crop.end = Math.min(crop.dur, Math.max(t, crop.start + 0.5));
+  crop.draw();
+}
 
 // Frames along the crop timeline, decoded by a second hidden <video>.
 async function filmstrip(c, dur) {
@@ -799,10 +868,15 @@ async function loadSettings() {
   $('#s-norm').checked = s.normalize;
   $('#s-shrink').checked = s.shrink_av1 !== false;
   $('#s-after').checked = s.clips_after_game !== false;
+  $('#s-discord').checked = s.discord === true;
+  $('#s-dcount').checked = s.discord_clip_count !== false;
+  syncDiscordRow();
   setRange('#s-len', Math.max(0, LENGTHS.indexOf(nearest(LENGTHS, s.clip_seconds))));
   $('#s-hotkey').textContent = hotkeyLabel(s.hotkey);
   $('#s-auto').checked = s.autostart;
   $('#s-sgdb').value = s.steamgriddb_key || '';
+  setLimitSelect(s.storage_limit_gb || 0);
+  syncStorageHint();
   syncSettingsLabels();
   footNote(s.recorder_running ? '' : 'Afterlight isn’t running', !s.recorder_running);
 }
@@ -825,6 +899,9 @@ for (const id of ['#s-sys', '#s-mic', '#s-len']) {
 $('#s-norm').addEventListener('change', queueSave);
 $('#s-shrink').addEventListener('change', queueSave);
 $('#s-after').addEventListener('change', queueSave);
+$('#s-discord').addEventListener('change', () => { syncDiscordRow(); queueSave(); });
+$('#s-dcount').addEventListener('change', queueSave);
+function syncDiscordRow() { $('#s-dcount-row').classList.toggle('off', !$('#s-discord').checked); }
 $('#s-sgdb').addEventListener('input', queueSave);
 $('#s-auto').addEventListener('change', async e => {
   try {
@@ -835,6 +912,50 @@ $('#s-auto').addEventListener('change', async e => {
     toast(`Couldn't change start with Windows: ${err}`, true);
   }
 });
+// Storage limit: oldest clips go first, favorites never.
+const LIMITS = [0, 10, 25, 50, 100, 250, 500, 1000];
+const gbLabel = gb => (gb ? (gb >= 1000 && gb % 1000 === 0 ? `${gb / 1000} TB` : `${gb} GB`) : 'Off');
+function setLimitSelect(gb) {
+  const vals = LIMITS.includes(gb) ? LIMITS : [...LIMITS, gb].sort((a, b) => a - b);
+  $('#s-limit').innerHTML = vals.map(v => `<option value="${v}">${gbLabel(v)}</option>`).join('');
+  $('#s-limit').value = String(gb);
+}
+function syncStorageHint() {
+  if (!settings) return;
+  const fav = settings.favorites_used ? ` · ${fmtSize(settings.favorites_used)} favorites` : '';
+  $('#s-limit-hint').textContent = `Using ${fmtSize(settings.storage_used || 0)}${fav}`;
+}
+// Same rule as the Rust side (storage.rs): oldest first, skip favorites and the newest clip.
+function clipsOverLimit(gb) {
+  if (!gb) return [];
+  const limit = gb * 1024 ** 3;
+  const all = [...state.lib.clips].sort((a, b) => a.key.localeCompare(b.key));
+  let total = all.reduce((s, c) => s + c.size, 0);
+  const out = [];
+  for (let i = 0; i < all.length - 1 && total > limit; i++) {
+    if (all[i].favorite) continue;
+    total -= all[i].size;
+    out.push(all[i]);
+  }
+  return out;
+}
+$('#s-limit').addEventListener('change', e => {
+  const gb = +e.target.value, prev = settings?.storage_limit_gb || 0;
+  const gone = clipsOverLimit(gb);
+  if (!gone.length) return saveSettings();
+  e.target.value = String(prev);
+  $('#confirm-title').textContent = `Delete ${gone.length} old clip${gone.length === 1 ? '' : 's'}?`;
+  $('#confirm-text').textContent = `Frees ${fmtSize(gone.reduce((s, c) => s + c.size, 0))}. Favorites are kept.`;
+  $('#confirm-ok').textContent = 'Delete';
+  confirmOk = async () => {
+    $('#s-limit').value = String(gb);
+    await saveSettings();
+    setTimeout(async () => { await loadLibrary(); loadSettings(); }, 1500);
+  };
+  confirmCancel = null;
+  openDialog('confirm');
+  $('#confirm-ok').focus();
+});
 function queueSave() { clearTimeout(saveTimer); saveTimer = setTimeout(saveSettings, 250); }
 async function saveSettings() {
   if (!settings) return;
@@ -843,8 +964,11 @@ async function saveSettings() {
   settings.normalize = $('#s-norm').checked;
   settings.shrink_av1 = $('#s-shrink').checked;
   settings.clips_after_game = $('#s-after').checked;
+  settings.discord = $('#s-discord').checked;
+  settings.discord_clip_count = $('#s-dcount').checked;
   settings.clip_seconds = LENGTHS[+$('#s-len').value];
   settings.steamgriddb_key = $('#s-sgdb').value.trim();
+  settings.storage_limit_gb = +$('#s-limit').value;
   try {
     const r = await invoke('save_settings', { settings });
     footNote(r.notified ? 'Saved' : 'Saved · Afterlight isn’t running', !r.notified);
@@ -946,9 +1070,13 @@ document.addEventListener('keydown', e => {
       else if (e.key === 'PageUp' || e.key === ',') player.step(-1);
       else if (e.key === 'PageDown' || e.key === '.') player.step(1);
       else if (e.key === 'F2') { e.preventDefault(); renameClip(player.stem); }
+      else if (e.key === 't' && !e.ctrlKey) { e.preventDefault(); const t = pv.currentTime; closeDialog('player'); openCrop(player.stem, t); }
+      else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey) toggleFavorite(player.stem);
       else if (e.key === 'Delete') deleteClip(player.stem);
     } else if (top === 'crop' && !typing && e.key === ' ' && !e.target.closest('.handle')) {
       e.preventDefault(); cv.paused ? crop.play() : cv.pause();
+    } else if (top === 'crop' && !typing && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'o')) {
+      e.preventDefault(); markAt(e.key === 'i' ? 'start' : 'end');
     }
     return;
   }
@@ -962,7 +1090,9 @@ document.addEventListener('keydown', e => {
     if (!c) return;
     if (e.key === 'F2') { e.preventDefault(); renameClip(c.stem); }
     else if (e.key === 'Delete') deleteClip(c.stem);
+    else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey) toggleFavorite(c.stem);
     else if (e.key === 'Enter') { e.preventDefault(); openPlayer(c.stem); }
+    else if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.altKey) { e.preventDefault(); openCrop(c.stem); }
     else if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) run(invoke('copy_file', { path: c.path }), 'Copied');
   }
 });

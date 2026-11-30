@@ -100,6 +100,8 @@ pub struct Clip {
     pub cropped_from: Option<String>,
     /// Re-encoded to AV1 by the recorder.
     pub av1: bool,
+    /// Starred: never deleted by the storage limit.
+    pub favorite: bool,
     pub thumb: Option<PathBuf>,
     /// The game session it was saved in (fullscreen apps only).
     pub session: Option<String>,
@@ -120,7 +122,7 @@ pub struct Game {
     pub steam_appid: Option<u32>,
 }
 
-/// "Clip_2026-11-24_19-35-28[_crop]" -> "2026-11-24_19-35-28"
+/// "Clip_2026-11-24_19-35-28[_trim]" -> "2026-11-24_19-35-28"
 pub fn key_from_stem(stem: &str) -> Option<String> {
     let key = stem.strip_prefix("Clip_")?.get(..19)?;
     normalize_key(key)
@@ -136,7 +138,7 @@ pub fn normalize_key(text: &str) -> Option<String> {
 }
 
 /// File modified time in local time, as a key.
-fn key_from_mtime(md: &std::fs::Metadata) -> String {
+pub fn key_from_mtime(md: &std::fs::Metadata) -> String {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     let Ok(t) = md.modified() else { return String::new() };
@@ -167,7 +169,8 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
         }
         let file = e.file_name().to_string_lossy().into_owned();
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        if stem.ends_with(".crop-tmp") {
+        // Work files: a trim being written, or an AV1 shrink being written or swapped in.
+        if stem.ends_with(".crop-tmp") || stem.ends_with(".av1-tmp") || stem.ends_with(".h264-old") {
             continue;
         }
         let meta = store.get(&path);
@@ -193,6 +196,7 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
             fps: 0,
             cropped_from: meta.as_ref().and_then(|m| m.cropped_from.clone()),
             av1: meta.as_ref().and_then(|m| m.extra.get("shrink")).and_then(|v| v.as_str()) == Some("av1"),
+            favorite: meta.as_ref().is_some_and(|m| m.favorite),
             thumb: thumb.exists().then_some(thumb),
             session: meta.as_ref().and_then(|m| m.extra.get("session")).and_then(|v| v.as_str()).map(String::from),
             steam_appid: meta.as_ref().and_then(|m| m.steam_appid),
@@ -245,12 +249,12 @@ pub fn games(clips: &[Clip], hs: &HistorySettings) -> Vec<Game> {
     v
 }
 
-/// A free name for a cropped copy: Clip_..._crop.mp4, Clip_..._crop2.mp4, ...
+/// A free name for a trimmed copy: Clip_..._trim.mp4, Clip_..._trim2.mp4, ...
 pub fn crop_path(src: &Path) -> PathBuf {
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
     for n in 1.. {
-        let name = if n == 1 { format!("{stem}_crop.mp4") } else { format!("{stem}_crop{n}.mp4") };
+        let name = if n == 1 { format!("{stem}_trim.mp4") } else { format!("{stem}_trim{n}.mp4") };
         let p = dir.join(name);
         if !p.exists() {
             return p;

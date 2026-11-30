@@ -162,6 +162,12 @@ main::-webkit-scrollbar-thumb { background: #2c2f35; border-radius: 6px; border:
 .thumb .dur { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.72); border-radius: 5px; padding: 1px 7px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; z-index: 1; }
 .thumb .badge { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.72); border-radius: 5px; padding: 1px 7px; font-size: 11.5px; font-weight: 600; color: var(--accent); z-index: 1; display: flex; align-items: center; gap: 4px; }
 .thumb .badge svg { width: 12px; height: 12px; }
+.thumb .fav { position: absolute; right: 6px; top: 6px; width: 30px; height: 30px; border-radius: 7px; display: grid; place-items: center; background: rgba(0,0,0,.6); z-index: 2; opacity: 0; transition: opacity .12s, background .12s; }
+.thumb .fav svg { width: 17px; height: 17px; }
+.thumb .fav:hover { background: rgba(0,0,0,.85); }
+.clip:hover .fav, .clip.sel .fav, .clip:focus-visible .fav, .thumb .fav.on { opacity: 1; }
+.thumb .fav.on, .fav-btn.on { color: #f5c542; }
+.thumb .fav.on .fill, .fav-btn.on .fill { fill: currentColor; }
 .thumb .playglyph { position: absolute; left: 50%; top: 50%; width: 46px; height: 46px; margin: -23px 0 0 -23px; border-radius: 50%; background: rgba(0,0,0,.6); display: grid; place-items: center; opacity: 0; transform: scale(.9); transition: opacity .12s, transform .12s; z-index: 1; }
 .thumb .playglyph svg { width: 22px; height: 22px; margin-left: 2px; }
 .clip:hover .playglyph { opacity: 1; transform: none; }
@@ -284,6 +290,7 @@ input.text:focus { border-color: var(--accent); }
 .group + .group { border-top: 1px solid var(--border); }
 .group h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); margin: 12px 0 4px; font-weight: 600; }
 .row { display: flex; align-items: center; gap: 18px; padding: 11px 0; }
+.row.off { opacity: .45; pointer-events: none; }
 .row.stack { flex-direction: column; align-items: stretch; gap: 10px; }
 .row .label { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .row .label b { font-weight: 600; }

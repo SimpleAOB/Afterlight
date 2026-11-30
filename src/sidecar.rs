@@ -40,6 +40,9 @@ pub struct ClipMeta {
     /// When the clip was recorded ("YYYY-MM-DD_HH-MM-SS"), kept once the file is renamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<String>,
+    /// Starred in Clip History: never deleted by the storage limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     /// Anything else (fields added later are kept when the entry is rewritten).
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -157,6 +160,14 @@ pub fn remove(clip: &Path) {
     let name = name_of(clip);
     let _ = update(|s| s.clips.retain(|k, _| !k.eq_ignore_ascii_case(&name)));
     let _ = std::fs::remove_file(sidecar_path(clip));
+}
+
+/// Stars or unstars a clip.
+#[allow(dead_code)] // used by the UI crate
+pub fn set_favorite(clip: &Path, on: bool) -> std::io::Result<()> {
+    let mut meta = read(clip).unwrap_or_default();
+    meta.favorite = on;
+    write(clip, &meta)
 }
 
 /// The clip file was renamed: move its entry (and pick up an old loose file).

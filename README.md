@@ -154,6 +154,25 @@ the release workflow by hand from the Actions tab and download it from the run.
 The exe isn't code-signed, so Windows SmartScreen shows "Windows protected your PC" the
 first time; click **More info > Run anyway**.
 
+### Auto-update
+
+Installed copies check `releases/latest/download/latest.json` a minute after start and
+every 6 hours. A newer version shows one notification; clicking it (or **Update to x**
+in the tray menu) downloads the installer, checks its signature, closes Afterlight and
+installs it, then starts it again. Builds run from `target\` only check from the menu.
+
+One-time setup:
+
+1. `npx @tauri-apps/cli@2 signer generate -w %USERPROFILE%\.tauri\afterlight.key`
+   (keep the `.key` file private and backed up; losing it means no more auto-updates).
+2. Paste the contents of `afterlight.key.pub` into `updater.pub` and commit it.
+3. In the repo's **Settings > Secrets and variables > Actions**, add
+   `TAURI_SIGNING_PRIVATE_KEY` (the contents of `afterlight.key`) and, if you set one,
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+Without the secret, releases still build but skip `latest.json`. Pre-releases aren't
+offered as updates.
+
 ## Other settings
 
 Clip length, FPS and bitrate are still in `src/config.rs`.

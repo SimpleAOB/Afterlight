@@ -167,6 +167,13 @@ pub async fn keyframes(path: String) -> Res<Vec<f64>> {
     media::with_mf(move || media::keyframes(&p)).map_err(|e| e.to_string())
 }
 
+/// The player or trim view opened a clip (or closed it, with no path). The
+/// tray app waits to swap in a clip's AV1 version until it isn't open here.
+#[tauri::command]
+pub fn set_viewing(slot: String, path: Option<String>) {
+    crate::viewing::set(&slot, path.map(PathBuf::from));
+}
+
 #[derive(Serialize)]
 pub struct Cropped {
     stem: String,
@@ -174,14 +181,17 @@ pub struct Cropped {
     duration: f64,
 }
 
-/// Saves [start, end) as a new clip next to the original, without re-encoding.
+/// Saves [start, end) without re-encoding: as a new clip next to the
+/// original, or with `replace`, in place of the original (which goes to the
+/// Recycle Bin).
 #[tauri::command]
-pub async fn crop_clip(path: String, start: f64, end: f64) -> Res<Cropped> {
+pub async fn crop_clip(path: String, start: f64, end: f64, replace: Option<bool>) -> Res<Cropped> {
     let src = clip_path(&path)?;
     if !(end - start >= 0.3) || start < 0.0 {
         return Err("Selection too short".into());
     }
-    let dst = library::crop_path(&src);
+    let replace = replace.unwrap_or(false);
+    let dst = if replace { src.clone() } else { library::crop_path(&src) };
     let tmp = dst.with_extension("crop-tmp.mp4");
     let (s2, t2) = (src.clone(), tmp.clone());
     let r = media::with_mf(move || media::trim(&s2, &t2, start, end));
@@ -189,19 +199,40 @@ pub async fn crop_clip(path: String, start: f64, end: f64) -> Res<Cropped> {
         Ok(s) => s,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            paths::log(&format!("Crop of {} failed: {e}", src.display()));
+            paths::log(&format!("Trim of {} failed: {e}", src.display()));
             return Err(e.to_string());
         }
     };
-    std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
     let mut meta = sidecar::read(&src).unwrap_or_default();
-    meta.duration = secs;
-    meta.cropped_from = Some(src.file_name().unwrap_or_default().to_string_lossy().into_owned());
     if meta.recorded.is_none() {
         meta.recorded = library::key_from_stem(&stem_of(&src));
     }
+    if replace {
+        // The player may still be letting go of the file; give it a moment.
+        let s2 = src.clone();
+        let mut gone = Err(String::new());
+        for _ in 0..10 {
+            let s3 = s2.clone();
+            gone = media::with_mf(move || shell::recycle(&[s3.as_path()]));
+            if gone.is_ok() && !s2.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if let Err(e) = gone {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(if e.is_empty() { "The clip is in use. Close it and try again.".into() } else { e });
+        }
+        let _ = std::fs::remove_file(paths::thumb_path(&stem_of(&src)));
+    }
+    std::fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+    meta.duration = secs;
+    if !replace {
+        meta.favorite = false;
+        meta.cropped_from = Some(src.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    }
     let _ = sidecar::write(&dst, &meta);
-    paths::log(&format!("Cropped {} to {} ({secs:.2} s)", src.display(), dst.display()));
+    paths::log(&format!("Trimmed {} to {} ({secs:.2} s)", src.display(), dst.display()));
     Ok(Cropped { stem: stem_of(&dst), path: dst, duration: secs })
 }
 
@@ -255,6 +286,13 @@ pub async fn delete_clip(path: String) -> Res<()> {
     sidecar::remove(&p);
     let _ = std::fs::remove_file(paths::thumb_path(&stem));
     Ok(())
+}
+
+/// Stars or unstars a clip. Starred clips are never deleted by the storage limit.
+#[tauri::command]
+pub async fn set_favorite(path: String, on: bool) -> Res<()> {
+    let p = clip_path(&path)?;
+    sidecar::set_favorite(&p, on).map_err(|e| format!("Couldn't save: {e}"))
 }
 
 #[tauri::command]
@@ -354,16 +392,24 @@ pub struct SettingsView {
     recorder_running: bool,
     #[serde(default)]
     buffer_mb_per_sec: f64,
+    /// Bytes in the clips folder, all clips and favorites.
+    #[serde(default)]
+    storage_used: u64,
+    #[serde(default)]
+    favorites_used: u64,
 }
 
 #[tauri::command]
 pub fn get_settings() -> SettingsView {
+    let (storage_used, favorites_used) = crate::storage::usage();
     SettingsView {
         user: UserSettings::load(),
         autostart: settings::autostart_enabled(),
         steamgriddb_key: HistorySettings::load().steamgriddb_key,
         recorder_running: settings::recorder_running(),
         buffer_mb_per_sec: settings::buffer_mb_per_sec(),
+        storage_used,
+        favorites_used,
     }
 }
 
@@ -376,7 +422,7 @@ pub struct Saved {
 pub fn save_settings(settings: SettingsView) -> Res<Saved> {
     let mut user = settings.user;
     // The view-only fields come back in `extra` through the flatten; drop them.
-    for k in ["autostart", "steamgriddb_key", "recorder_running", "buffer_mb_per_sec"] {
+    for k in ["autostart", "steamgriddb_key", "recorder_running", "buffer_mb_per_sec", "storage_used", "favorites_used"] {
         user.extra.remove(k);
     }
     // Keep keys the recorder added since this window opened.
@@ -392,7 +438,16 @@ pub fn save_settings(settings: SettingsView) -> Res<Saved> {
         hs.poster_misses.clear();
         hs.save();
     }
-    Ok(Saved { notified: settings::notify_recorder() })
+    let notified = settings::notify_recorder();
+    // The tray app applies a lowered storage limit itself; when it's off, do it here.
+    if !notified {
+        std::thread::spawn(|| {
+            if let Some(line) = crate::storage::summary(&crate::storage::enforce()) {
+                paths::log(&line);
+            }
+        });
+    }
+    Ok(Saved { notified })
 }
 
 #[tauri::command]

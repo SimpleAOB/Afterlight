@@ -134,6 +134,7 @@
       duration, width: uhd ? 3840 : 1920, height: uhd ? 2160 : 1080, fps: 60,
       croppedFrom: cropped ? 'Clip_x.mp4' : null,
       av1: n > 2,
+      favorite: n === 2 || n === 9,
       thumb: thumb(1000 + n * 7, PALETTES[(g.pal + n) % PALETTES.length], g.raw !== '' && gi !== 3 && gi !== 4),
     });
   });
@@ -152,8 +153,9 @@
 
   const settings = {
     system_volume: 100, mic_volume: 160, normalize: true, target_lufs: -14,
-    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, clips_after_game: true, autostart: true, steamgriddb_key: '',
-    recorder_running: true, buffer_mb_per_sec: 7.8,
+    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, clips_after_game: true, discord: false, discord_clip_count: true, autostart: true, steamgriddb_key: '',
+    recorder_running: true, buffer_mb_per_sec: 7.8, storage_limit_gb: 0,
+    storage_used: lib.clips.reduce((s, c) => s + c.size, 0), favorites_used: lib.clips.filter(c => c.favorite).reduce((s, c) => s + c.size, 0),
   };
 
   const share = {
@@ -193,7 +195,9 @@
         case 'list_library': return JSON.parse(JSON.stringify(lib));
         case 'get_settings': return { ...settings };
         case 'save_settings': Object.assign(settings, args.settings); return { notified: true };
+        case 'set_favorite': { const c = lib.clips.find(x => x.path === args.path); if (c) c.favorite = args.on; return null; }
         case 'keyframes': return [...Array(30)].map((_, i) => i);
+        case 'crop_clip': await new Promise(r => setTimeout(r, 400)); return { stem: args.replace ? lib.clips[0].stem : 'Clip_new_trim', path: args.path, duration: args.end - args.start };
         case 'initial_session': return location.hash === '#session' ? 'mock-session' : null;
         case 'initial_view': return ['#settings', '#share', '#live'].includes(location.hash) ? (location.hash === '#settings' ? 'settings' : 'share') : 'clips';
         case 'share_state': return shareState();

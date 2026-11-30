@@ -12,6 +12,12 @@
 //! written, is smaller, and has the same length. Any failure leaves the
 //! original untouched and is remembered in clips.json, so it isn't retried.
 //!
+//! The swap waits while the clip is open in the window's player or trim view
+//! (see `crate::viewing`) or locked by another app: the finished AV1 file is
+//! kept and swapped in a few seconds after the clip is closed. Swapping it
+//! while the player streams the file would hand the player AV1 bytes at H.264
+//! offsets, which stalls the player until the window restarts.
+//!
 //! On/off: "shrink_av1" in settings.json (default on).
 
 use std::path::{Path, PathBuf};
@@ -37,6 +43,15 @@ const BITRATE_SHARE: f64 = 0.45;
 const MIN_BITRATE: u32 = 6_000_000;
 
 static QUEUE: OnceLock<Sender<PathBuf>> = OnceLock::new();
+
+/// A finished AV1 file waiting for its clip to be closed.
+struct Pending {
+    src: PathBuf,
+    tmp: PathBuf,
+    before: u64,
+    after: u64,
+    secs: f64,
+}
 
 /// Start the worker. Call once at startup.
 pub fn start() {
@@ -85,8 +100,11 @@ fn worker(rx: Receiver<PathBuf>) {
         return;
     }
     crate::log!("Shrink: AV1 hardware encoder found; saved clips will be re-encoded in the background");
+    clean_leftovers();
+    let mut pending: Vec<Pending> = Vec::new();
     let mut backlog_at = std::time::Instant::now() + Duration::from_secs(60);
     loop {
+        retry_swaps(&mut pending);
         // New clips first; the folder is checked for older H.264 clips every 10 minutes.
         let next = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(p) => Some(p),
@@ -105,13 +123,17 @@ fn worker(rx: Receiver<PathBuf>) {
             if !enabled() || already_handled(&path) || !path.exists() {
                 continue;
             }
+            if pending.iter().any(|p| p.src == path) {
+                continue;
+            }
             // Give the UI a moment if it just opened this clip, and let the save settle.
             std::thread::sleep(Duration::from_secs(2));
-            shrink_one(&path);
+            pending.extend(shrink_one(&path));
+            retry_swaps(&mut pending);
             // Take a pass at new clips between backlog items.
             while let Ok(p) = rx.try_recv() {
-                if enabled() && !already_handled(&p) && p.exists() {
-                    shrink_one(&p);
+                if enabled() && !already_handled(&p) && p.exists() && !pending.iter().any(|x| x.src == p) {
+                    pending.extend(shrink_one(&p));
                 }
             }
         }
@@ -125,14 +147,15 @@ fn backlog() -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mp4")))
-        .filter(|p| !p.to_string_lossy().contains(".av1-tmp") && !p.to_string_lossy().contains(".crop-tmp"))
+        .filter(|p| !p.to_string_lossy().contains(".av1-tmp") && !p.to_string_lossy().contains(".crop-tmp") && !p.to_string_lossy().contains(".h264-old"))
         .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v.into_iter().map(|(_, p)| p).filter(|p| !already_handled(p)).collect()
 }
 
-fn shrink_one(src: &Path) {
+/// Re-encodes one clip. Returns the finished file when it can't be swapped in yet.
+fn shrink_one(src: &Path) -> Option<Pending> {
     let tmp = src.with_extension("av1-tmp.mp4");
     let t0 = std::time::Instant::now();
     let before = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
@@ -148,23 +171,12 @@ fn shrink_one(src: &Path) {
                 let _ = std::fs::remove_file(&tmp);
                 mark(src, "kept: AV1 was not smaller");
             } else {
-                match swap(src, &tmp) {
-                    Ok(()) => {
-                        crate::log!(
-                            "Shrink: {} {:.0} MB -> {:.0} MB in {:.1} s",
-                            src.display(),
-                            before as f64 / 1048576.0,
-                            after as f64 / 1048576.0,
-                            t0.elapsed().as_secs_f64()
-                        );
-                        mark(src, "av1");
-                    }
-                    Err(e) => {
-                        // Usually the clip is open in a player: try again on the next backlog pass.
-                        let _ = std::fs::remove_file(&tmp);
-                        crate::log!("Shrink: couldn't replace {}: {e}", src.display());
-                    }
+                let p = Pending { src: src.to_path_buf(), tmp, before, after, secs: t0.elapsed().as_secs_f64() };
+                if crate::viewing::is_open(src) {
+                    crate::log!("Shrink: {} is open; swapping in the AV1 file once it's closed", src.display());
+                    return Some(p);
                 }
+                return try_swap(p);
             }
         }
         Err(e) => {
@@ -173,16 +185,88 @@ fn shrink_one(src: &Path) {
             mark(src, &format!("failed: {e}"));
         }
     }
+    None
+}
+
+/// Swaps in a finished AV1 file. Gives it back if the clip is still in use.
+fn try_swap(p: Pending) -> Option<Pending> {
+    match swap(&p.src, &p.tmp) {
+        Ok(()) => {
+            crate::log!(
+                "Shrink: {} {:.0} MB -> {:.0} MB in {:.1} s",
+                p.src.display(),
+                p.before as f64 / 1048576.0,
+                p.after as f64 / 1048576.0,
+                p.secs
+            );
+            mark(&p.src, "av1");
+            None
+        }
+        // Sharing violation / access denied: another app has it open. Try again shortly.
+        Err(e) if matches!(e.raw_os_error(), Some(32) | Some(5)) => {
+            crate::log!("Shrink: {} is in use ({e}); will swap it in once it's closed", p.src.display());
+            Some(p)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&p.tmp);
+            crate::log!("Shrink: couldn't replace {}: {e}", p.src.display());
+            None
+        }
+    }
+}
+
+/// Swaps in finished files whose clips were closed. Drops ones whose clip
+/// was deleted or renamed meanwhile (a renamed clip is picked up again later).
+fn retry_swaps(pending: &mut Vec<Pending>) {
+    let mut keep = Vec::new();
+    for p in pending.drain(..) {
+        let unchanged = std::fs::metadata(&p.src).is_ok_and(|m| m.len() == p.before);
+        if !unchanged || !p.tmp.exists() {
+            let _ = std::fs::remove_file(&p.tmp);
+            continue;
+        }
+        if crate::viewing::is_open(&p.src) {
+            keep.push(p);
+            continue;
+        }
+        let was = p.src.clone();
+        if let Some(p) = try_swap(p) {
+            keep.push(p);
+        } else {
+            crate::log!("Shrink: swapped in {} after it was closed", was.display());
+        }
+    }
+    *pending = keep;
+}
+
+/// Work files from a run that was quit mid-way. The clip itself was never
+/// marked done, so it is simply encoded again.
+fn clean_leftovers() {
+    let Ok(rd) = std::fs::read_dir(crate::clip_writer::clips_dir()) else { return };
+    for p in rd.flatten().map(|e| e.path()) {
+        let name = p.to_string_lossy().to_lowercase();
+        if name.ends_with(".av1-tmp.mp4") {
+            let _ = std::fs::remove_file(&p);
+        } else if name.ends_with(".h264-old.mp4") {
+            // The swap got as far as moving the original aside: finish it or undo it.
+            let clip = PathBuf::from(&*p.to_string_lossy().replace(".h264-old.mp4", ".mp4"));
+            if clip.exists() {
+                let _ = recycle(&p);
+            } else {
+                let _ = std::fs::rename(&p, &clip);
+            }
+        }
+    }
 }
 
 /// Original to the Recycle Bin, AV1 file takes its name.
-fn swap(src: &Path, tmp: &Path) -> std::result::Result<(), String> {
+fn swap(src: &Path, tmp: &Path) -> std::io::Result<()> {
     // Move the original aside first, so a failure can be undone.
     let aside = src.with_extension("h264-old.mp4");
-    std::fs::rename(src, &aside).map_err(|e| e.to_string())?;
+    std::fs::rename(src, &aside)?;
     if let Err(e) = std::fs::rename(tmp, src) {
         let _ = std::fs::rename(&aside, src);
-        return Err(e.to_string());
+        return Err(e);
     }
     if let Err(e) = recycle(&aside) {
         crate::log!("Shrink: couldn't recycle {}: {e}; deleting it", aside.display());
@@ -301,7 +385,17 @@ fn transcode(src: &Path, dst: &Path) -> Result<Outcome> {
                 av1.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
                 av1.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
                 let idx = wr.AddStream(&av1)?;
-                wr.SetInputMediaType(idx, &decoded, None)?;
+                // A keyframe every second (like the recorder's H.264), so a
+                // trim can start within 1 s of any point.
+                let fps = {
+                    let (n, d) = unpack(rate);
+                    if d > 0 { ((n as f64 / d as f64).round() as u32).max(1) } else { 60 }
+                };
+                let mut enc = None;
+                MFCreateAttributes(&mut enc, 1)?;
+                let enc = enc.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+                enc.SetUINT32(&CODECAPI_AVEncMPVGOPSize, fps)?;
+                wr.SetInputMediaType(idx, &decoded, &enc)?;
                 map.push(Some((idx, true)));
             } else if major == MFMediaType_Audio {
                 let idx = wr.AddStream(&t)?;

@@ -4,6 +4,9 @@
 # the installer without releasing.
 #
 # The same tag also publishes the relay image (afterlight-server.yml).
+#
+# Releases also carry latest.json (signed with TAURI_SIGNING_PRIVATE_KEY),
+# which installed copies check to update themselves (src/update.rs).
 name: release
 
 on:
@@ -65,6 +68,39 @@ jobs:
           cp target/release/bundle/nsis/*-setup.exe dist/Afterlight-Setup.exe
           cp target/release/Afterlight.exe dist/Afterlight.exe
           cd dist && sha256sum Afterlight-Setup.exe Afterlight.exe > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      # Auto-update: sign the installer with the updater key and write
+      # latest.json, which installed copies read from releases/latest.
+      # Needs the TAURI_SIGNING_PRIVATE_KEY secret (and its password, if it
+      # has one) and the matching public key in updater.pub.
+      - name: Sign update
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: installed copies won't auto-update to this release"
+            exit 0
+          fi
+          if [[ -z "$(tr -d '[:space:]' < updater.pub)" ]]; then
+            echo "::warning::updater.pub is empty: this build won't check for updates"
+          fi
+          npx --yes @tauri-apps/cli@2 signer sign dist/Afterlight-Setup.exe
+          VERSION="${{ steps.ver.outputs.version }}" \
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/Afterlight-Setup.exe" \
+          node -e '
+            const fs = require("fs");
+            const signature = fs.readFileSync("dist/Afterlight-Setup.exe.sig", "utf8").trim();
+            const manifest = {
+              version: process.env.VERSION,
+              notes: "",
+              pub_date: new Date().toISOString(),
+              platforms: { "windows-x86_64": { signature, url: process.env.URL } },
+            };
+            fs.writeFileSync("dist/latest.json", JSON.stringify(manifest, null, 2));
+          '
+          rm dist/Afterlight-Setup.exe.sig
+          cat dist/latest.json
 
       - uses: actions/upload-artifact@v4
         with:

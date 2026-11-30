@@ -20,6 +20,7 @@ mod clip_writer;
 mod clock;
 mod config;
 mod d3d;
+mod discord;
 mod game_tag;
 mod loudness;
 mod mf;
@@ -27,10 +28,13 @@ mod raw_hotkey;
 mod replay;
 mod session_watch;
 mod shrink;
+mod update;
 mod sidecar;
+mod storage;
 mod user_settings;
 mod video;
 mod video_encoder;
+mod viewing;
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -54,6 +58,8 @@ const WM_CLIP_DONE: u32 = WM_APP + 2;
 const WM_SHARE_CHANGED: u32 = WM_APP + 4;
 /// Going live from the tray failed (LPARAM: boxed String).
 const WM_SHARE_FAILED: u32 = WM_APP + 5;
+/// Update check or download finished (LPARAM: boxed update::Event).
+const WM_UPDATE: u32 = WM_APP + 20;
 const HOTKEY_ID: i32 = 1;
 const TIMER_LIVE: usize = 1;
 const ID_SAVE: usize = 100;
@@ -63,10 +69,13 @@ const ID_WINDOW: usize = 103;
 const ID_SETTINGS: usize = 104;
 const ID_LIVE: usize = 105;
 const ID_COPY_LINK: usize = 106;
+const ID_UPDATE: usize = 107;
 
 /// Last share state seen by the tray ("live", "connecting", "error"), so an
 /// error is announced once.
 static LAST_SHARE_STATE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The last notification was "Update available", so clicking it installs.
+static UPDATE_BALLOON: AtomicBool = AtomicBool::new(false);
 
 struct Recorder {
     buf: Arc<ReplayBuffer>,
@@ -136,6 +145,8 @@ fn save_clip() {
                     log!("Saved {:.1} s clip to {} in {} ms", secs, path.display(), t0.elapsed().as_millis());
                     let game = write_sidecar(&path, &snap, secs, &fg, session.as_ref().map(|t| t.id.as_str()));
                     shrink::enqueue(&path);
+                    enforce_storage_limit();
+                    discord::poke();
                     Ok(format!("Saved {:.0} s clip of {}: {}", secs, game, path.file_name().unwrap_or_default().to_string_lossy()))
                 }
                 Err(e) => {
@@ -156,6 +167,13 @@ fn save_clip() {
         .unwrap();
 }
 
+/// Deletes the oldest clips if the folder is over the storage limit.
+fn enforce_storage_limit() {
+    if let Some(line) = storage::summary(&storage::enforce()) {
+        log!("{line}");
+    }
+}
+
 /// Records the clip's game and format in clips.json. Returns the game name.
 fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg: &game_tag::Foreground, session: Option<&str>) -> String {
     let info = game_tag::resolve(fg);
@@ -170,6 +188,7 @@ fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg:
         fps: v.map(|v| v.fps).unwrap_or(0),
         cropped_from: None,
         recorded: None,
+        favorite: false,
         extra: Default::default(),
     };
     if let Some(id) = session {
@@ -205,6 +224,7 @@ fn tray_hwnd() -> Option<HWND> {
 
 /// share::start/stop ran (from the tray menu or the window): refresh the tray.
 fn on_share_changed() {
+    discord::poke();
     if let Some(h) = tray_hwnd() {
         unsafe {
             let _ = PostMessageW(Some(h), WM_SHARE_CHANGED, WPARAM(0), LPARAM(0));
@@ -244,6 +264,49 @@ fn copy_share_link(hwnd: HWND) {
     match ui::shell::copy_text(&link) {
         Ok(()) => notify(hwnd, "Link copied", &link, false),
         Err(e) => notify(hwnd, "Couldn't copy the link", &e, true),
+    }
+}
+
+/// Hands an update event to the tray thread.
+fn post_update(ev: update::Event) {
+    let boxed = Box::into_raw(Box::new(ev));
+    unsafe {
+        match tray_hwnd() {
+            Some(h) if PostMessageW(Some(h), WM_UPDATE, WPARAM(0), LPARAM(boxed as isize)).is_ok() => {}
+            _ => drop(Box::from_raw(boxed)),
+        }
+    }
+}
+
+/// Tray menu "Update to x" / "Check for updates", or a click on the notification.
+fn update_clicked(hwnd: HWND) {
+    if update::busy() {
+        return;
+    }
+    match update::available() {
+        Some(v) => {
+            notify(hwnd, "Updating", &format!("Downloading Afterlight {v}…"), false);
+            update::install(post_update);
+        }
+        None => update::check_manual(post_update),
+    }
+}
+
+fn on_update_event(hwnd: HWND, ev: update::Event) {
+    use update::Event::*;
+    match ev {
+        Found { quiet: true, .. } => {}
+        Found { version, .. } => {
+            notify(hwnd, "Update available", &format!("Afterlight {version} is out. Click to install."), false);
+            UPDATE_BALLOON.store(true, Ordering::Relaxed);
+        }
+        UpToDate => notify(hwnd, "No updates", &format!("Afterlight {} is the latest.", update::current_version()), false),
+        CheckFailed(e) => notify(hwnd, "Couldn't check for updates", &e, true),
+        InstallFailed(e) => notify(hwnd, "Update failed", &e, true),
+        // Shut down cleanly; main() starts the setup once the recorder has stopped.
+        Ready => unsafe {
+            let _ = DestroyWindow(hwnd);
+        },
     }
 }
 
@@ -287,6 +350,9 @@ fn reload_settings(hwnd: HWND) {
     let len_changed = new.clip_seconds != old.clip_seconds;
     let hk = new.hotkey;
     user_settings::apply(new);
+    // The storage limit may have been lowered.
+    std::thread::spawn(enforce_storage_limit);
+    discord::poke();
     if hk_changed {
         unsafe {
             let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
@@ -402,6 +468,7 @@ fn add_tray(hwnd: HWND) {
 }
 
 fn notify(hwnd: HWND, title: &str, text: &str, error: bool) {
+    UPDATE_BALLOON.store(false, Ordering::Relaxed);
     unsafe {
         let mut nid = tray_data(hwnd);
         nid.uFlags = NIF_INFO;
@@ -428,6 +495,14 @@ fn show_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING | MF_DEFAULT, ID_WINDOW, w!("Open Afterlight"));
         let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Clips folder"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings"));
+        if update::enabled() {
+            let label = match update::available() {
+                Some(v) => HSTRING::from(format!("Update to {v}")),
+                None => HSTRING::from("Check for updates"),
+            };
+            let flags = if update::busy() { MF_STRING | MF_GRAYED } else { MF_STRING };
+            let _ = AppendMenuW(menu, flags, ID_UPDATE, &label);
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w!("Exit"));
         let mut pt = POINT::default();
@@ -460,6 +535,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 match (lp.0 as u32) & 0xFFFF {
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                     WM_LBUTTONDBLCLK => open_window("clips"),
+                    NIN_BALLOONUSERCLICK if UPDATE_BALLOON.swap(false, Ordering::Relaxed) => update_clicked(hwnd),
                     _ => {}
                 }
                 LRESULT(0)
@@ -472,6 +548,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     ID_SETTINGS => open_window("settings"),
                     ID_LIVE => toggle_live(),
                     ID_COPY_LINK => copy_share_link(hwnd),
+                    ID_UPDATE => update_clicked(hwnd),
                     ID_EXIT => {
                         let _ = DestroyWindow(hwnd);
                     }
@@ -501,6 +578,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     }
                     Err(text) => notify(hwnd, "Clip not saved", &text, true),
                 }
+                LRESULT(0)
+            }
+            WM_UPDATE => {
+                let ev = Box::from_raw(lp.0 as *mut update::Event);
+                on_update_event(hwnd, *ev);
                 LRESULT(0)
             }
             user_settings::WM_RELOAD_SETTINGS => {
@@ -617,6 +699,7 @@ fn main() -> Result<()> {
         if n > 0 {
             log!("Moved {n} clip info files into {}", sidecar::store_path().display());
         }
+        enforce_storage_limit();
     });
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -651,6 +734,8 @@ fn main() -> Result<()> {
         share::set_on_change(on_share_changed);
         share::new_room();
         ipc::serve();
+        // "Playing Afterlight" on Discord, if turned on in Settings.
+        discord::start();
 
         let hinst = GetModuleHandleW(None)?;
         let class = user_settings::TRAY_CLASS;
@@ -680,6 +765,8 @@ fn main() -> Result<()> {
             notify(hwnd, "Replay buffer on", &format!("Press {} to save the last {} s.\n{status}", hotkey_label(), user_settings::clip_seconds()), false);
         }
 
+        update::start(post_update);
+
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -689,6 +776,8 @@ fn main() -> Result<()> {
         log!("Shutting down");
         stop_recorder();
         let _ = MFShutdown();
+        // An update was downloaded: its setup replaces the exe and restarts us.
+        update::run_pending();
     }
     Ok(())
 }

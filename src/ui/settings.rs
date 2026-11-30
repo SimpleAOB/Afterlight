@@ -81,6 +81,9 @@ pub struct UserSettings {
     /// Open the window on a game's clips when it closes (the recorder's session_watch.rs).
     #[serde(default = "yes")]
     pub clips_after_game: bool,
+    /// Delete the oldest clips past this many GB (favorites are kept). 0 = no limit.
+    #[serde(default)]
+    pub storage_limit_gb: f64,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -107,6 +110,7 @@ impl UserSettings {
         self.mic_volume = self.mic_volume.clamp(0.0, 400.0);
         self.target_lufs = self.target_lufs.clamp(-30.0, -6.0);
         self.clip_seconds = self.clip_seconds.clamp(5, 120);
+        self.storage_limit_gb = if self.storage_limit_gb.is_finite() && self.storage_limit_gb >= 1.0 { self.storage_limit_gb.min(100_000.0) } else { 0.0 };
     }
 
     pub fn save(&self) -> std::io::Result<()> {

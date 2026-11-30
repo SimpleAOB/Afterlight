@@ -238,6 +238,10 @@
             <div class="label"><b>Show clips when a game closes</b></div>
             <label class="switch"><input type="checkbox" id="s-after"><span></span></label>
           </div>
+          <div class="row">
+            <div class="label"><b>Storage limit</b><span id="s-limit-hint"></span></div>
+            <select class="select short" id="s-limit" aria-label="Storage limit"></select>
+          </div>
         </section>
         <section class="card">
           <h2>Audio</h2>
@@ -258,6 +262,17 @@
           <div class="row">
             <div class="label"><b>Normalize loudness</b><span>&minus;14 LUFS</span></div>
             <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
+          </div>
+        </section>
+        <section class="card">
+          <h2>Discord</h2>
+          <div class="row">
+            <div class="label"><b>Show in Discord</b></div>
+            <label class="switch"><input type="checkbox" id="s-discord"><span></span></label>
+          </div>
+          <div class="row" id="s-dcount-row">
+            <div class="label"><b>Show clips this week</b></div>
+            <label class="switch"><input type="checkbox" id="s-dcount"><span></span></label>
           </div>
         </section>
         <section class="card">
@@ -290,6 +305,8 @@
         <div class="dialog-title" id="player-title"></div>
         <div class="dialog-sub" id="player-sub"></div>
       </div>
+      <span class="grow"></span>
+      <button class="icon-btn fav-btn" id="player-fav" aria-label="Favorite"></button>
       <button class="icon-btn" data-close aria-label="Close">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
@@ -315,7 +332,7 @@
       </div>
     </div>
     <div class="dialog-actions">
-      <button class="btn" data-act="crop"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg>Crop</button>
+      <button class="btn" data-act="crop" title="Trim (T)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/></svg>Trim</button>
       <button class="btn" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Copy file</button>
       <button class="btn" data-act="folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Show in folder</button>
       <span class="grow"></span>
@@ -324,12 +341,12 @@
   </div>
 </div>
 
-<!-- Crop -->
+<!-- Trim -->
 <div class="overlay" id="crop" hidden>
   <div class="dialog crop-dialog" role="dialog" aria-modal="true" aria-labelledby="crop-title">
     <div class="dialog-head">
       <div>
-        <div class="dialog-title" id="crop-title">Crop clip</div>
+        <div class="dialog-title" id="crop-title">Trim clip</div>
         <div class="dialog-sub" id="crop-sub"></div>
       </div>
       <button class="icon-btn" data-close aria-label="Close">
@@ -343,8 +360,8 @@
       <div class="dim left" id="dim-l"></div>
       <div class="dim right" id="dim-r"></div>
       <div class="range" id="range"></div>
-      <button class="handle start" id="h-start" aria-label="Start of crop"><span></span></button>
-      <button class="handle end" id="h-end" aria-label="End of crop"><span></span></button>
+      <button class="handle start" id="h-start" aria-label="Start (I)"><span></span></button>
+      <button class="handle end" id="h-end" aria-label="End (O)"><span></span></button>
       <div class="playhead" id="playhead"></div>
     </div>
     <div class="crop-info">
@@ -359,6 +376,7 @@
     <div class="dialog-actions">
       <button class="btn ghost" data-close>Cancel</button>
       <span class="grow"></span>
+      <button class="btn" id="crop-replace" title="Original goes to the Recycle Bin">Replace original</button>
       <button class="btn primary" id="crop-save">Save as new clip</button>
     </div>
   </div>

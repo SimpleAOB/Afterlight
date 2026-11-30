@@ -104,6 +104,11 @@ pub fn summary() -> Option<(String, usize, String)> {
     Some((state, watching, err.unwrap_or(st.message)))
 }
 
+/// The relay's landing page (the server address alone, no room or password).
+pub fn site() -> String {
+    share().settings.lock().unwrap().server.trim_end_matches('/').to_string()
+}
+
 pub fn link() -> String {
     share().settings.lock().unwrap().share_link()
 }

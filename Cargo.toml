@@ -32,6 +32,8 @@ tauri-plugin-single-instance = "2"
 base64 = "0.22"
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 native-tls = "0.2"
+# Checks the signature on downloaded updates (same format as Tauri's updater)
+minisign-verify = "0.2"
 # Screen share: signaling websocket, Opus (pure Rust), WebRTC (str0m on
 # Windows' own crypto, so nothing in C is compiled)
 tungstenite = { version = "0.30", features = ["native-tls"] }
