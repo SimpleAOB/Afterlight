@@ -42,6 +42,7 @@ const ICON = {
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   star: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>',
   starOn: '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" class="fill"/></svg>',
+  fit: '<svg viewBox="0 0 24 24"><path d="M4 4l5 5M9 5v4H5M20 4l-5 5M15 5v4h4M4 20l5-5M9 19v-4H5M20 20l-5-5M15 19v-4h4"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.5v.01"/></svg>',
 };
 
@@ -381,6 +382,7 @@ function clipMenuItems(c) {
     { label: 'Play', icon: ICON.play, key: 'Enter', run: () => openPlayer(c.stem) },
     { label: c.favorite ? 'Unfavorite' : 'Favorite', icon: c.favorite ? ICON.starOn : ICON.star, key: 'F', run: () => toggleFavorite(c.stem) },
     { label: 'Trim…', icon: ICON.scissors, key: 'T', run: () => openCrop(c.stem) },
+    { label: 'Fit to size…', icon: ICON.fit, key: 'S', run: () => openFit(c.stem) },
     { label: 'Rename…', icon: ICON.rename, key: 'F2', run: () => renameClip(c.stem) },
     '-',
     { label: 'Copy file', icon: ICON.copy, key: 'Ctrl+C', run: () => run(invoke('copy_file', { path: c.path }), 'Copied') },
@@ -394,7 +396,7 @@ function clipMenuItems(c) {
 
 document.addEventListener('contextmenu', e => {
   e.preventDefault(); // no browser menu anywhere
-  if (!$('#player').hidden || !$('#crop').hidden) return;
+  if (!$('#player').hidden || !$('#crop').hidden || !$('#fit').hidden) return;
   const clip = e.target.closest('.clip');
   if (clip) {
     const c = clipBy(clip.dataset.stem);
@@ -426,12 +428,13 @@ async function findPoster(raw) {
 }
 
 // ---------------------------------------------------------------- dialogs
-const dialogs = ['player', 'crop', 'rename', 'confirm'];
+const dialogs = ['player', 'crop', 'fit', 'rename', 'confirm'];
 function openDialog(id) { hideMenu(); $('#' + id).hidden = false; }
 function closeDialog(id) {
   $('#' + id).hidden = true;
   if (id === 'player') player.stop();
   if (id === 'crop') crop.stop();
+  if (id === 'fit') fit.closed();
   if (id === 'confirm' && confirmCancel) { const f = confirmCancel; confirmCancel = null; f(); }
 }
 const topDialog = () => [...dialogs].reverse().find(id => !$('#' + id).hidden);
@@ -586,6 +589,7 @@ $('#player .dialog-actions').addEventListener('click', e => {
   if (!c) return;
   ({
     crop: () => { const t = pv.currentTime; closeDialog('player'); openCrop(c.stem, t); },
+    fit: () => { pv.pause(); openFit(c.stem); },
     copy: () => run(invoke('copy_file', { path: c.path }), 'Copied'),
     folder: () => invoke('show_in_folder', { path: c.path }),
     delete: () => deleteClip(c.stem),
@@ -764,6 +768,7 @@ async function saveTrim(replace) {
   }
 }
 $('#crop-save').addEventListener('click', () => saveTrim(false));
+$('#crop-fit').addEventListener('click', () => { cv.pause(); openFit(crop.stem, { start: crop.start, end: crop.end }); });
 $('#crop-replace').addEventListener('click', () => saveTrim(true));
 // I / O: set start / end at the playhead (start snaps to a keyframe).
 function markAt(which) {
@@ -772,6 +777,143 @@ function markAt(which) {
   else crop.end = Math.min(crop.dur, Math.max(t, crop.start + 0.5));
   crop.draw();
 }
+
+// ---------------------------------------------------------------- fit to size
+// A re-encoded copy under a file size (src/fit.rs). The clip itself is untouched;
+// copies are kept, so asking again is instant.
+const fit = {
+  stem: null, range: null, mb: 10, busy: false, result: null, seq: 0,
+  get clip() { return clipBy(this.stem); },
+  args() {
+    const a = { path: this.clip.path, targetMb: this.mb };
+    if (this.range) { a.start = this.range.start; a.end = this.range.end; }
+    return a;
+  },
+  note(html, cls = '') { const n = $('#fit-note'); n.className = 'fit-note ' + cls; n.innerHTML = html; },
+  pick(mb, fromInput = false) {
+    if (this.busy || !(mb >= 1)) return;
+    this.mb = mb;
+    this.result = null;
+    try { localStorage.setItem('fitMb', String(mb)); } catch { }
+    let preset = false;
+    for (const b of $('#fit-sizes').querySelectorAll('button')) {
+      const on = +b.dataset.mb === mb && !fromInput;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', on);
+      preset ||= on;
+    }
+    $('.fit-custom').classList.toggle('on', !preset);
+    if (preset) $('#fit-mb').value = '';
+    else if (!fromInput) $('#fit-mb').value = String(mb);
+    this.preview();
+  },
+  async preview() {
+    const seq = ++this.seq;
+    $('#fit-folder').hidden = true;
+    $('#fit-go').textContent = 'Make copy';
+    $('#fit-go').disabled = true;
+    this.instant = false;
+    this.note('');
+    try {
+      const p = await invoke('fit_preview', this.args());
+      if (seq !== this.seq) return;
+      if (p.error) { this.note(esc(p.error), 'err'); return; }
+      $('#fit-go').disabled = false;
+      this.instant = p.fits || p.ready;
+      if (p.fits) { this.note(`Already under ${this.mb} MB`); $('#fit-go').textContent = 'Copy file'; }
+      else if (p.ready) { this.note(`${p.width}×${p.height} · ${p.fps} fps · ready`); $('#fit-go').textContent = 'Copy file'; }
+      else this.note(`${p.width}×${p.height} · ${p.fps} fps`);
+    } catch (e) {
+      if (seq === this.seq) this.note(esc(String(e)), 'err');
+    }
+  },
+  // The bar only shows once an encode is really running, so a copy that's
+  // already made (or a clip that already fits) doesn't flash it.
+  setBusy(on) {
+    this.busy = on;
+    clearTimeout(this.barTimer);
+    $('#fit-go').disabled = on;
+    if (on) return; // the rest waits for showBusy()
+    $('#fit .fit-dialog').classList.remove('busy');
+    $('#fit-progress').hidden = true;
+    $('#fit-cancel').textContent = this.result ? 'Done' : 'Cancel';
+  },
+  showBusy() {
+    if (!this.busy) return;
+    $('#fit .fit-dialog').classList.add('busy');
+    $('#fit-cancel').textContent = 'Stop';
+    $('#fit-progress').hidden = false;
+  },
+  async go() {
+    if (this.busy) return;
+    if (this.result) return this.copy();
+    const c = this.clip;
+    if (!c) return;
+    this.seq++; // a preview still loading must not overwrite this
+    this.setBusy(true);
+    if (!this.instant) this.barTimer = setTimeout(() => { if (this.busy) this.progress(0, 1); }, 250);
+    // Keeps the AV1 shrink from swapping the file while it's being read.
+    if (TAURI) invoke('set_viewing', { slot: 'fit', path: c.path }).catch(() => {});
+    try {
+      const r = await invoke('fit_clip', this.args());
+      this.result = r;
+      const info = r.original ? `Already under ${this.mb} MB` : `${(r.bytes / 1e6).toFixed(1)} MB · ${r.width}×${r.height} · ${r.fps} fps`;
+      try {
+        await invoke('fit_copy_file', { path: r.path });
+        this.note(`${ICON.check}<span>${esc(info)} · copied</span>`, 'done');
+      } catch {
+        this.note(`${ICON.check}<span>${esc(info)}</span>`, 'done');
+      }
+      $('#fit-go').textContent = 'Copy file';
+      $('#fit-folder').hidden = false;
+    } catch (e) {
+      const msg = String(e);
+      if (msg === 'Cancelled') this.preview();
+      else this.note(esc(msg), 'err');
+    } finally {
+      if (TAURI) invoke('set_viewing', { slot: 'fit', path: null }).catch(() => {});
+      this.setBusy(false);
+      if (this.result) $('#fit-go').disabled = false;
+    }
+  },
+  copy() { return run(invoke('fit_copy_file', { path: this.result.path }), 'Copied'); },
+  progress(pct, pass) {
+    this.showBusy();
+    $('#fit-bar').style.width = Math.round(pct * 100) + '%';
+    $('#fit-pct').textContent = Math.round(pct * 100) + '%';
+    this.note(pass > 1 ? 'Adjusting size…' : 'Encoding…');
+  },
+  closed() { if (this.busy) invoke('fit_cancel').catch(() => {}); this.seq++; },
+};
+function openFit(stem, range = null) {
+  const c = clipBy(stem);
+  if (!c) return;
+  fit.stem = stem;
+  fit.range = range && (range.start > 0.05 || range.end < (c.duration || 0) - 0.05) ? range : null;
+  fit.result = null;
+  const name = c.renamed ? c.stem : whenLabel(c.key);
+  $('#fit-sub').textContent = fit.range
+    ? `${name} · ${fmtTime(fit.range.start)}–${fmtTime(fit.range.end)}`
+    : `${name} · ${fmtLen(c.duration)} · ${fmtSize(c.size)}`;
+  openDialog('fit');
+  fit.setBusy(false);
+  let mb = 10;
+  try { mb = +localStorage.getItem('fitMb') || 10; } catch { }
+  fit.pick(mb);
+  $('#fit-sizes').querySelector('button.on')?.focus({ preventScroll: true });
+}
+$('#fit-sizes').addEventListener('click', e => { const b = e.target.closest('button[data-mb]'); if (b) fit.pick(+b.dataset.mb); });
+$('#fit-mb').addEventListener('input', e => {
+  const v = parseFloat(e.target.value.replace(',', '.'));
+  if (v >= 1) fit.pick(Math.min(10000, Math.round(v * 10) / 10), true);
+});
+$('#fit-mb').addEventListener('focus', () => $('.fit-custom').classList.add('on'));
+$('#fit-mb').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); fit.go(); } });
+$('#fit-go').addEventListener('click', () => fit.go());
+$('#fit-folder').addEventListener('click', () => fit.result && invoke('fit_show', { path: fit.result.path }));
+$('#fit-cancel').addEventListener('click', () => { if (fit.busy) invoke('fit_cancel').catch(() => {}); else closeDialog('fit'); });
+if (TAURI) TAURI.event.listen('fit-progress', ev => { if (fit.busy) fit.progress(ev.payload.pct, ev.payload.pass); });
+else window.addEventListener('mock-fit', ev => { if (fit.busy) fit.progress(ev.detail.pct, ev.detail.pass); });
 
 // Frames along the crop timeline, decoded by a second hidden <video>.
 async function filmstrip(c, dur) {
@@ -801,7 +943,7 @@ function seekTo(v, t) {
   return new Promise(res => {
     const done = () => { v.removeEventListener('seeked', done); clearTimeout(to); res(); };
     const to = setTimeout(done, 3000);
-    const go = () => { v.addEventListener('seeked', done); v.currentTime = t; };
+    const go = () => { v.addEventListener('seeked', done); v.currentTime = typeof t === 'function' ? t() : t; };
     v.readyState >= 1 ? go() : v.addEventListener('loadedmetadata', go, { once: true });
   });
 }
@@ -839,7 +981,11 @@ const thumbs = {
       if (!c || c.thumb) continue;
       try {
         v.src = fileUrl(c.path);
-        await seekTo(v, Math.min(1, (c.duration || 2) / 2));
+        // ~4 s before the end, where the highlight usually is (clips are saved right after it).
+        await seekTo(v, () => {
+          const d = c.duration || v.duration || 2;
+          return Math.max(d / 2, d - 4);
+        });
         if (!v.videoWidth) continue;
         g.drawImage(v, 0, 0, 480, 270);
         const data = canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
@@ -871,6 +1017,7 @@ async function loadSettings() {
   $('#s-discord').checked = s.discord === true;
   $('#s-dcount').checked = s.discord_clip_count !== false;
   syncDiscordRow();
+  renderExcl();
   setRange('#s-len', Math.max(0, LENGTHS.indexOf(nearest(LENGTHS, s.clip_seconds))));
   $('#s-hotkey').textContent = hotkeyLabel(s.hotkey);
   $('#s-auto').checked = s.autostart;
@@ -889,6 +1036,7 @@ function syncSettingsLabels() {
   $('#s-mic-v').textContent = mic + '%';
   $('#s-sys-v').classList.toggle('boost', sys > 100);
   $('#s-mic-v').classList.toggle('boost', mic > 100);
+  $('#s-excl-row').classList.toggle('off', sys === 0);
   $('#s-len-v').textContent = lenLabel(len);
   const mb = settings?.buffer_mb_per_sec ? Math.round(len * settings.buffer_mb_per_sec) : null;
   $('#s-len-hint').textContent = mb ? `About ${mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB'} of RAM` : '';
@@ -901,6 +1049,14 @@ $('#s-shrink').addEventListener('change', queueSave);
 $('#s-after').addEventListener('change', queueSave);
 $('#s-discord').addEventListener('change', () => { syncDiscordRow(); queueSave(); });
 $('#s-dcount').addEventListener('change', queueSave);
+// Apps: kept out of clips' system audio (apps.js; own list, not Share's).
+const clipApps = AppPicker({
+  list: $('#s-excl'), form: $('#s-excl-form'), input: $('#s-excl-name'), where: 'in clips',
+  get: () => settings && (settings.exclude_apps || []),
+  set: v => { settings.exclude_apps = v; saveSettings(); },
+  apps: () => settings?.audio_apps,
+});
+const renderExcl = () => clipApps.render();
 function syncDiscordRow() { $('#s-dcount-row').classList.toggle('off', !$('#s-discord').checked); }
 $('#s-sgdb').addEventListener('input', queueSave);
 $('#s-auto').addEventListener('change', async e => {
@@ -1062,7 +1218,7 @@ document.addEventListener('keydown', e => {
   const top = topDialog();
   if (top) {
     if (e.key === 'Escape') { e.preventDefault(); closeDialog(top); return; }
-    const typing = e.target.matches('input[type=text], input[type=search], input[type=password]');
+    const typing = e.target.matches('input[type=text], input[type=search], input[type=password], input[type=number]');
     if (top === 'player' && !typing) {
       if (e.key === ' ' || e.key === 'k') { e.preventDefault(); pv.paused ? pv.play() : pv.pause(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); pv.currentTime = Math.max(0, pv.currentTime - 5); }
@@ -1071,12 +1227,15 @@ document.addEventListener('keydown', e => {
       else if (e.key === 'PageDown' || e.key === '.') player.step(1);
       else if (e.key === 'F2') { e.preventDefault(); renameClip(player.stem); }
       else if (e.key === 't' && !e.ctrlKey) { e.preventDefault(); const t = pv.currentTime; closeDialog('player'); openCrop(player.stem, t); }
+      else if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.altKey) { e.preventDefault(); pv.pause(); openFit(player.stem); }
       else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey) toggleFavorite(player.stem);
       else if (e.key === 'Delete') deleteClip(player.stem);
     } else if (top === 'crop' && !typing && e.key === ' ' && !e.target.closest('.handle')) {
       e.preventDefault(); cv.paused ? crop.play() : cv.pause();
     } else if (top === 'crop' && !typing && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'o')) {
       e.preventDefault(); markAt(e.key === 'i' ? 'start' : 'end');
+    } else if (top === 'crop' && !typing && !e.ctrlKey && !e.altKey && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault(); cv.pause(); openFit(crop.stem, { start: crop.start, end: crop.end });
     }
     return;
   }
@@ -1093,6 +1252,7 @@ document.addEventListener('keydown', e => {
     else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey) toggleFavorite(c.stem);
     else if (e.key === 'Enter') { e.preventDefault(); openPlayer(c.stem); }
     else if ((e.key === 't' || e.key === 'T') && !e.ctrlKey && !e.altKey) { e.preventDefault(); openCrop(c.stem); }
+    else if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.altKey) { e.preventDefault(); openFit(c.stem); }
     else if (e.ctrlKey && (e.key === 'c' || e.key === 'C')) run(invoke('copy_file', { path: c.path }), 'Copied');
   }
 });
@@ -1112,5 +1272,5 @@ window.addEventListener('DOMContentLoaded', async () => {
   if (TAURI) TAURI.event.listen('library-changed', () => { if (page === 'clips' && !topDialog()) loadLibrary(); });
   if (TAURI) TAURI.event.listen('show-view', ev => { for (const d of dialogs) if (!$('#' + d).hidden) closeDialog(d); showPage(ev.payload); });
   if (TAURI) TAURI.event.listen('show-session', ev => { for (const d of dialogs) if (!$('#' + d).hidden) closeDialog(d); openSession(ev.payload); });
-  if (window.MockApi?.autostart) window.MockApi.autostart({ crop, openGame, openPlayer, openCrop, showMenu, clipMenuItems, clipBy, select, state, render });
+  if (window.MockApi?.autostart) window.MockApi.autostart({ crop, fit, openFit, openGame, openPlayer, openCrop, showMenu, clipMenuItems, clipBy, select, state, render });
 });

@@ -112,11 +112,14 @@ pub struct UserSettings {
     /// Length of a saved clip (and of the replay buffer kept in RAM).
     #[serde(default = "secs30")]
     pub clip_seconds: u32,
+    /// Exe names left out of the clips' system audio. Separate from Share's list.
+    #[serde(default)]
+    pub exclude_apps: Vec<String>,
 }
 
 impl Default for UserSettings {
     fn default() -> Self {
-        UserSettings { system_volume: 100.0, mic_volume: 100.0, normalize: true, target_lufs: -14.0, hotkey: Hotkey::default(), clip_seconds: 30 }
+        UserSettings { system_volume: 100.0, mic_volume: 100.0, normalize: true, target_lufs: -14.0, hotkey: Hotkey::default(), clip_seconds: 30, exclude_apps: Vec::new() }
     }
 }
 
@@ -133,6 +136,7 @@ impl UserSettings {
         s.mic_volume = s.mic_volume.clamp(0.0, MAX_VOLUME);
         s.target_lufs = s.target_lufs.clamp(-30.0, -6.0);
         s.clip_seconds = s.clip_seconds.clamp(MIN_CLIP_SECONDS, MAX_CLIP_SECONDS);
+        s.exclude_apps = crate::share::settings::clean_apps(&s.exclude_apps);
         s
     }
 
@@ -187,5 +191,6 @@ mod tests {
         assert!(s.normalize);
         assert_eq!(s.hotkey, Hotkey::default());
         assert_eq!(s.clip_seconds, 30);
+        assert!(s.exclude_apps.is_empty());
     }
 }

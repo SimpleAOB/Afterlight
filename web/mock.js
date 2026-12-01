@@ -155,6 +155,7 @@
     system_volume: 100, mic_volume: 160, normalize: true, target_lufs: -14,
     hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, clips_after_game: true, discord: false, discord_clip_count: true, autostart: true, steamgriddb_key: '',
     recorder_running: true, buffer_mb_per_sec: 7.8, storage_limit_gb: 0,
+    exclude_apps: [], audio_apps: ['chrome.exe', 'Discord.exe', 'Spotify.exe', 'cs2.exe'],
     storage_used: lib.clips.reduce((s, c) => s + c.size, 0), favorites_used: lib.clips.filter(c => c.favorite).reduce((s, c) => s + c.size, 0),
   };
 
@@ -198,6 +199,18 @@
         case 'set_favorite': { const c = lib.clips.find(x => x.path === args.path); if (c) c.favorite = args.on; return null; }
         case 'keyframes': return [...Array(30)].map((_, i) => i);
         case 'crop_clip': await new Promise(r => setTimeout(r, 400)); return { stem: args.replace ? lib.clips[0].stem : 'Clip_new_trim', path: args.path, duration: args.end - args.start };
+        case 'fit_preview': {
+          const secs = (args.end ?? 30) - (args.start ?? 0);
+          const mbps = (args.targetMb * 8 * 0.94) / secs - 0.19;
+          if (mbps < 0.15) return { error: 'Too long for that size. Trim it or pick a bigger size.' };
+          const [w, h, fps] = mbps > 12 ? [2560, 1440, 60] : mbps > 6 ? [1920, 1080, 60] : mbps > 2.2 ? [1280, 720, 60] : [960, 540, 30];
+          return { width: w, height: h, fps, ready: args.targetMb === 25, fits: false, error: null };
+        }
+        case 'fit_clip': {
+          const p = await this.invoke('fit_preview', args);
+          for (let i = 1; i <= 20; i++) { await new Promise(r => setTimeout(r, 60)); window.dispatchEvent(new CustomEvent('mock-fit', { detail: { pct: i / 20, pass: 1 } })); }
+          return { path: 'C:\\sized\\x.mp4', bytes: args.targetMb * 1e6 * 0.93, width: p.width, height: p.height, fps: p.fps, instant: false, original: false };
+        }
         case 'initial_session': return location.hash === '#session' ? 'mock-session' : null;
         case 'initial_view': return ['#settings', '#share', '#live'].includes(location.hash) ? (location.hash === '#settings' ? 'settings' : 'share') : 'clips';
         case 'share_state': return shareState();
@@ -215,6 +228,13 @@
     // Puts the page in a state for screenshots: index.html#clips, #menu, #player, #crop, #settings, #share, #live
     autostart(ui) {
       const h = location.hash.slice(1);
+      if (h === 'fit' || h === 'fit-busy' || h === 'fit-done') {
+        ui.openGame('Counter-Strike 2');
+        ui.openFit((ui.state.visible[1] || ui.state.visible[0]).stem);
+        if (h === 'fit-busy') { ui.fit.setBusy(true); ui.fit.progress(0.42, 1); }
+        if (h === 'fit-done') ui.fit.go();
+        return;
+      }
       if (!h || ['games', 'settings', 'share', 'live', 'session'].includes(h)) return;
       ui.openGame(h === 'all' ? null : 'Counter-Strike 2');
       const first = ui.state.visible[1] || ui.state.visible[0];

@@ -19,8 +19,13 @@ pub fn thumbs_dir() -> PathBuf {
     app_data_dir().join("thumbs")
 }
 
-/// Same name the old egui window used, so its cached thumbnails are reused.
+/// ".t2": frame from near the end of the clip. Bumping it remakes every thumbnail.
 pub fn thumb_path(stem: &str) -> PathBuf {
+    thumbs_dir().join(format!("{stem}.t2.jpg"))
+}
+
+/// Older thumbnail (frame from the start), removed once it's replaced.
+pub fn old_thumb_path(stem: &str) -> PathBuf {
     thumbs_dir().join(format!("{stem}.jpg"))
 }
 

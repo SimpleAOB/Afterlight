@@ -87,35 +87,15 @@ window.Share = (() => {
     view.innerHTML = `${esc(host)}/<b>${esc(s.name || '')}</b>/<b>${esc(s.room || '')}</b><i>#••••</i>`;
   }
 
-  // Apps that have played sound (Discord always listed), each with a switch:
-  // on = heard on stream, off = left out (exclude_apps).
-  const appName = a => a.replace(/\.exe$/i, '');
-  const HUES = [210, 265, 330, 20, 45, 150, 185];
-  const hue = a => HUES[[...a.toLowerCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
-  const added = [];   // typed in this session; stay listed after turning back on
-  function renderExcl() {
-    const ex = s.exclude_apps || [];
-    const out = new Set(ex.map(a => a.toLowerCase()));
-    const seen = new Set();
-    const apps = [...ex, ...added, ...(st.audio_apps || []), 'Discord.exe']
-      .filter(a => { const k = a.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
-      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
-    $('#sh-excl').innerHTML = apps.map(a => {
-      const off = out.has(a.toLowerCase()), n = appName(a);
-      return `<label class="app${off ? ' out' : ''}" title="${esc(a)}">
-        <span class="app-ico" style="--h:${hue(a)}">${esc(n.charAt(0).toUpperCase())}</span>
-        <span class="app-txt"><b>${esc(n)}</b><span>${off ? 'Left out' : 'Heard'}</span></span>
-        <span class="switch sm"><input type="checkbox" data-app="${esc(a)}" ${off ? '' : 'checked'} aria-label="${esc(n)} on stream"><span></span></span>
-      </label>`;
-    }).join('');
-  }
-  function setOut(app, leaveOut) {
-    const k = app.toLowerCase();
-    const rest = (s.exclude_apps || []).filter(a => a.toLowerCase() !== k);
-    s.exclude_apps = leaveOut ? [...rest, app] : rest;
-    renderExcl();
-    save(true);
-  }
+  // Apps that have played sound, each with a switch (apps.js): off = left out
+  // of the stream (Share's own exclude_apps).
+  const picker = AppPicker({
+    list: $('#sh-excl'), form: $('#sh-excl-form'), input: $('#sh-excl-name'), where: 'on stream',
+    get: () => s && (s.exclude_apps || []),
+    set: v => { s.exclude_apps = v; save(true); },
+    apps: () => st?.audio_apps,
+  });
+  const renderExcl = () => picker.render();
 
   function renderLive() {
     const live = st.live, status = st.status;
@@ -262,21 +242,6 @@ window.Share = (() => {
     for (const x of $('#sh-fps').children) x.classList.toggle('on', x === b);
     syncLabels();
     save(true);
-  });
-
-  $('#sh-excl').addEventListener('change', e => {
-    const box = e.target.closest('[data-app]');
-    if (box && s) setOut(box.dataset.app, !box.checked);
-  });
-  $('#sh-excl-form').addEventListener('submit', e => {
-    e.preventDefault();
-    const el = $('#sh-excl-name');
-    let v = el.value.trim().replace(/^.*[\\/]/, '');
-    if (!v || !s) return;
-    if (!/\.exe$/i.test(v)) v += '.exe';
-    el.value = '';
-    added.push(v);
-    setOut(v, true);
   });
 
   $('#sh-go').addEventListener('click', async () => {

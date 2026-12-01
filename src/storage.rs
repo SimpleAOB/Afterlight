@@ -4,6 +4,9 @@
 //! neither is the newest clip or one written in the last minute (still being
 //! saved, cropped or shrunk).
 //!
+//! Fit-to-size copies (`crate::fit`) count toward the limit and go first,
+//! least recently used first, since they can be made again.
+//!
 //! The tray app runs this after every saved clip, at startup and when settings
 //! change; the window runs it when it saves settings while the tray app is off.
 
@@ -72,10 +75,10 @@ fn scan(dir: &Path) -> Vec<Entry> {
     out
 }
 
-/// Bytes used by all clips, and by favorites.
+/// Bytes used by all clips (plus fit-to-size copies), and by favorites.
 pub fn usage() -> (u64, u64) {
     let all = scan(&crate::brand::clips_dir());
-    (all.iter().map(|e| e.size).sum(), all.iter().filter(|e| e.favorite).map(|e| e.size).sum())
+    (all.iter().map(|e| e.size).sum::<u64>() + crate::fit::usage(), all.iter().filter(|e| e.favorite).map(|e| e.size).sum())
 }
 
 /// Which clips go so that `total` fits in `limit`: oldest first, never a
@@ -110,8 +113,17 @@ pub fn enforce() -> Vec<(PathBuf, u64)> {
     let Some(limit) = limit_bytes() else { return Vec::new() };
     let Ok(_one_at_a_time) = RUNNING.lock() else { return Vec::new() };
     let dir = crate::brand::clips_dir();
+    crate::fit::prune(None);
+    let clips = scan(&dir);
+    let clip_bytes: u64 = clips.iter().map(|e| e.size).sum();
+    // Fit-to-size copies go before any clip.
+    let over = (clip_bytes + crate::fit::usage()).saturating_sub(limit);
+    if over > 0 && crate::fit::evict(over) > 0 {
+        crate::log!("Storage limit: deleted fit-to-size copies");
+    }
+    let limit = limit.saturating_sub(crate::fit::usage());
     let mut deleted = Vec::new();
-    for e in pick(scan(&dir), limit, SystemTime::now()) {
+    for e in pick(clips, limit, SystemTime::now()) {
         // Permanently: the Recycle Bin would keep the space in use.
         if std::fs::remove_file(&e.path).is_ok() {
             let stem = e.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -122,6 +134,7 @@ pub fn enforce() -> Vec<(PathBuf, u64)> {
     if !deleted.is_empty() {
         let names: Vec<String> = deleted.iter().filter_map(|(p, _)| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
         let _ = sidecar::update(|s| s.clips.retain(|k, _| !names.iter().any(|n| n.eq_ignore_ascii_case(k))));
+        crate::fit::prune(None);
     }
     deleted
 }

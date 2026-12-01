@@ -51,10 +51,8 @@ svg .fill { fill: currentColor; stroke: none; }
   width: 76px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 4px;
   padding: 14px 0 12px; background: #0e0f12; border-right: 1px solid var(--border);
 }
-.rail .mark { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; margin-bottom: 14px;
-  background: linear-gradient(160deg, #23262c, #17191d); box-shadow: 0 0 0 1px rgba(255,255,255,.06) inset; }
-.rail .mark svg { width: 26px; height: 26px; color: var(--accent); stroke-width: 2; }
-.rail .mark .dot { color: var(--rec); }
+.rail .mark { width: 40px; height: 40px; margin-bottom: 14px; }
+.rail .mark img { display: block; width: 100%; height: 100%; }
 .rail-btn {
   position: relative; width: 60px; height: 56px; border: 0; border-radius: 12px; background: transparent; cursor: pointer;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--faint);
@@ -338,6 +336,9 @@ input.text:focus { border-color: var(--accent); }
 .dialog > .stage { overflow: hidden; }
 .player-dialog .stage { max-height: calc(100vh - 250px); }
 .player-dialog .transport { padding-top: 14px; }
+/* grow with the window: as wide as a 16:9 video that fits the height allows */
+.player-dialog { width: min(100%, max(560px, calc((100vh - 250px) * 16 / 9))); }
+.crop-dialog { width: min(100%, max(560px, calc((100vh - 330px) * 16 / 9))); }
 
 
 /* ---------- pages: Share, Settings ---------- */
@@ -468,3 +469,29 @@ details.more > summary:hover h2, details.more > summary:hover svg { color: var(-
 details.more:not([open]) { padding-bottom: 4px; }
 .field input { font-weight: 400; }
 .hero .pill:not(.live):not(.wait):not(.err) { display: none; }
+
+/* fit to size */
+.fit-dialog { width: min(480px, 100%); }
+.fit-sizes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; padding: 2px 18px 0; }
+.fit-sizes button, .fit-custom { min-height: 52px; border: 1px solid var(--control-border); background: var(--bg); border-radius: 9px; color: var(--text); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 6px 4px; font: inherit; }
+.fit-sizes button b { font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; }
+.fit-sizes button span { color: var(--faint); font-size: 11px; }
+.fit-sizes button:hover, .fit-custom:hover { background: var(--control-hover); }
+.fit-sizes button.on, .fit-custom.on { border-color: var(--accent); background: rgba(124,179,255,.1); }
+.fit-sizes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fit-custom { flex-direction: row; gap: 3px; cursor: text; }
+.fit-custom input { width: 100%; min-width: 0; background: transparent; border: 0; outline: none; color: var(--text); font: 600 14px var(--font); text-align: right; font-variant-numeric: tabular-nums; }
+.fit-custom input::placeholder { color: var(--faint); font-weight: 400; text-align: center; }
+.fit-custom span { color: var(--faint); font-size: 12px; }
+.fit-custom:not(.on) span { display: none; }
+.fit-custom:not(.on) input { text-align: center; }
+.fit-status { padding: 14px 18px 0; min-height: 44px; }
+.fit-note { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.fit-note.err { color: var(--danger); }
+.fit-note.done { color: var(--text); }
+.fit-note svg { width: 16px; height: 16px; color: #6bd68f; flex: none; }
+.fit-progress { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.fit-bar { flex: 1; height: 6px; border-radius: 3px; background: #33363c; overflow: hidden; }
+.fit-bar i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 3px; transition: width .12s linear; }
+.fit-progress span { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12.5px; min-width: 36px; text-align: right; }
+.fit-dialog.busy .fit-sizes { opacity: .5; pointer-events: none; }

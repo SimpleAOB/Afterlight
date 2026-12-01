@@ -5,7 +5,9 @@
 //!
 //! What it shows, kept vague on purpose:
 //!   live on Share         "Live on Afterlight"
-//!   in a fullscreen game  "Clipping <game> with Afterlight"
+//!   in a fullscreen game  "<Game> with Afterlight" / "Clipping <Game> with
+//!                         Afterlight", the game's art large and the Afterlight
+//!                         badge small (art: Discord's game list or Steam)
 //!   otherwise             a rotating phrase
 //! plus "N clips this week" (optional) and a button to the Afterlight site.
 //!
@@ -118,6 +120,7 @@ fn run(rx: Receiver<()>) {
     let mut sent: Option<Value> = None;
     let mut last_try: Option<Instant> = None;
     let mut game = GameWatch::default();
+    let mut no_name = false;
     loop {
         let p = prefs();
         if !p.on || APP_ID.is_empty() {
@@ -133,10 +136,21 @@ fn run(rx: Receiver<()>) {
                 sent = None;
             }
             if let Some(c) = conn.as_mut() {
-                let act = activity(&p, game.current());
+                let mut act = activity(&p, game.current());
+                if no_name {
+                    act.as_object_mut().map(|o| o.remove("name"));
+                }
                 if sent.as_ref() != Some(&act) {
                     match c.set_activity(act.clone()) {
-                        Ok(()) => sent = Some(act),
+                        // Older Discord builds may not take a custom name: drop it and retry.
+                        Ok(Some(_)) if !no_name && act.get("name").is_some() => {
+                            no_name = true;
+                            act.as_object_mut().map(|o| o.remove("name"));
+                            if let Ok(None) = c.set_activity(act.clone()) {
+                                sent = Some(act);
+                            }
+                        }
+                        Ok(_) => sent = Some(act),
                         Err(e) => {
                             log!("Discord status: {e}");
                             conn = None;
@@ -154,23 +168,46 @@ fn run(rx: Receiver<()>) {
     }
 }
 
-fn activity(p: &Prefs, game: Option<String>) -> Value {
+fn activity(p: &Prefs, game: Option<Game>) -> Value {
     let live = crate::share::is_live();
-    let details = if live {
-        "Live on Afterlight".to_string()
-    } else if let Some(g) = game {
-        let g: String = g.chars().take(80).collect();
-        format!("Clipping {g} with Afterlight")
-    } else {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        PHRASES[(now / PHRASE_SECS) as usize % PHRASES.len()].to_string()
-    };
-    let mut assets = json!({ "large_image": "afterlight", "large_text": "Afterlight" });
-    if live {
-        assets["small_image"] = json!("live");
-        assets["small_text"] = json!("Live");
+    let mut act = json!({ "instance": false });
+    match &game {
+        // Like the game's own card, plus Afterlight: "<Game> with Afterlight",
+        // the game's art large and the Afterlight badge small. Discord shows it
+        // next to the game's own status; it doesn't replace it.
+        Some(g) => {
+            let name: String = g.name.chars().take(80).collect();
+            act["name"] = json!(format!("{name} with Afterlight"));
+            act["details"] = json!(if live { "Live on Afterlight".to_string() } else { format!("Clipping {name} with Afterlight") });
+            act["assets"] = match &g.art {
+                Some(url) => json!({
+                    "large_image": url, "large_text": name,
+                    "small_image": if live { "live" } else { "afterlight" },
+                    "small_text": if live { "Live on Afterlight" } else { "Afterlight" },
+                }),
+                None => json!({ "large_image": "afterlight", "large_text": "Afterlight" }),
+            };
+            if live && g.art.is_none() {
+                act["assets"]["small_image"] = json!("live");
+                act["assets"]["small_text"] = json!("Live");
+            }
+        }
+        None => {
+            let details = if live {
+                "Live on Afterlight".to_string()
+            } else {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                PHRASES[(now / PHRASE_SECS) as usize % PHRASES.len()].to_string()
+            };
+            act["details"] = json!(details);
+            let mut assets = json!({ "large_image": "afterlight", "large_text": "Afterlight" });
+            if live {
+                assets["small_image"] = json!("live");
+                assets["small_text"] = json!("Live");
+            }
+            act["assets"] = assets;
+        }
     }
-    let mut act = json!({ "details": details, "assets": assets, "instance": false });
     if p.clip_count {
         match clips_this_week() {
             0 => {}
@@ -189,26 +226,42 @@ fn activity(p: &Prefs, game: Option<String>) -> Value {
 
 /// Remembers the last fullscreen game, so alt-tabbing out of it doesn't
 /// change the status; it's dropped when the game's process ends.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Game {
+    name: String,
+    /// https URL of the game's icon or cover, if one was found.
+    art: Option<String>,
+}
+
 #[derive(Default)]
 struct GameWatch {
     pid: u32,
-    name: String,
+    game: Game,
     proc: Option<HANDLE>,
+    art: art::Lookup,
 }
 
 impl GameWatch {
-    fn current(&mut self) -> Option<String> {
+    fn current(&mut self) -> Option<Game> {
         let fg = crate::game_tag::capture_foreground();
         if fg.fullscreen && fg.pid != 0 && fg.pid != std::process::id() && fg.pid != self.pid {
             let exe = fg.exe_path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             if !exe.is_empty() && !NOT_GAMES.contains(&exe.as_str()) {
-                let name = crate::game_tag::resolve(&fg).name;
-                if !name.is_empty() && name != "Desktop" && name != "Unknown" {
+                let info = crate::game_tag::resolve(&fg);
+                if !info.name.is_empty() && info.name != "Desktop" && info.name != "Unknown" {
                     self.forget();
                     self.proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, fg.pid).ok() };
                     if self.proc.is_some() {
                         self.pid = fg.pid;
-                        self.name = name;
+                        let found = fg.exe_path.as_deref().and_then(|p| self.art.find(p));
+                        let art = found.as_ref().and_then(|f| f.icon.clone()).or_else(|| info.steam_appid.map(art::steam_cover));
+                        // Steam's name wins (it's the store name); otherwise Discord's.
+                        let name = match (&info.steam_appid, found) {
+                            (None, Some(f)) => f.name,
+                            _ => info.name,
+                        };
+                        log!("Discord status: playing {name} (art: {})", if art.is_some() { "yes" } else { "no" });
+                        self.game = Game { name, art };
                     }
                 }
             }
@@ -217,7 +270,7 @@ impl GameWatch {
         let mut code = 0u32;
         let alive = unsafe { GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32 };
         if alive {
-            Some(self.name.clone())
+            Some(self.game.clone())
         } else {
             self.forget();
             None
@@ -231,7 +284,7 @@ impl GameWatch {
             }
         }
         self.pid = 0;
-        self.name.clear();
+        self.game = Game::default();
     }
 }
 
@@ -300,8 +353,8 @@ impl Conn {
         }
     }
 
-    /// `Value::Null` clears the status.
-    fn set_activity(&mut self, activity: Value) -> std::io::Result<()> {
+    /// `Value::Null` clears the status. Ok(Some(message)) when Discord refused it.
+    fn set_activity(&mut self, activity: Value) -> std::io::Result<Option<String>> {
         self.nonce += 1;
         let msg = json!({
             "cmd": "SET_ACTIVITY",
@@ -311,9 +364,11 @@ impl Conn {
         self.send(1, &msg)?;
         let (_, v) = self.recv()?;
         if v["evt"] == "ERROR" {
-            log!("Discord status refused: {}", v["data"]["message"].as_str().unwrap_or("unknown"));
+            let msg = v["data"]["message"].as_str().unwrap_or("unknown").to_string();
+            log!("Discord status refused: {msg}");
+            return Ok(Some(msg));
         }
-        Ok(())
+        Ok(None)
     }
 
     fn send(&mut self, op: u32, v: &Value) -> std::io::Result<()> {
@@ -358,7 +413,140 @@ mod tests {
             assert!((2..=128).contains(&p.len()));
         }
         let long = "x".repeat(300);
-        let a = activity(&Prefs { on: true, clip_count: false }, Some(long));
+        let a = activity(&Prefs { on: true, clip_count: false }, Some(Game { name: long, art: None }));
         assert!(a["details"].as_str().unwrap().len() <= 128);
+        assert!(a["name"].as_str().unwrap().len() <= 128);
+    }
+}
+
+/// Game art for the status: Discord's own list of games it detects (icon by
+/// exe), else Steam's library art. Discord's list is a few MB, downloaded at
+/// most once a week and kept as a small exe -> (name, icon) table in AppData.
+mod art {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use serde::{Deserialize, Serialize};
+
+    const LIST: &str = "https://discord.com/api/v9/applications/detectable";
+    const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+    const RETRY: Duration = Duration::from_secs(6 * 3600);
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct Found {
+        pub name: String,
+        pub icon: Option<String>,
+    }
+
+    #[derive(Debug, Default, Serialize, Deserialize)]
+    struct Table {
+        /// Lowercase exe file name -> [(pattern, app)], pattern being the
+        /// tail of the path ("rocketleague/binaries/win64/rocketleague.exe").
+        by_exe: HashMap<String, Vec<(String, Found)>>,
+    }
+
+    #[derive(Default)]
+    pub struct Lookup {
+        table: Option<Table>,
+        last_try: Option<SystemTime>,
+    }
+
+    pub fn steam_cover(appid: u32) -> String {
+        format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{appid}/library_600x900.jpg")
+    }
+
+    fn cache_path() -> PathBuf {
+        crate::log::app_data_dir().join("discord-games.json")
+    }
+
+    impl Lookup {
+        pub fn find(&mut self, exe: &Path) -> Option<Found> {
+            self.load();
+            match_in(self.table.as_ref()?, &exe.to_string_lossy())
+        }
+
+        fn load(&mut self) {
+            let p = cache_path();
+            let age = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if self.table.is_none() {
+                self.table = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok());
+            }
+            if self.table.is_some() && age.is_some_and(|a| a < MAX_AGE) {
+                return;
+            }
+            if self.last_try.and_then(|t| t.elapsed().ok()).is_some_and(|e| e < RETRY) {
+                return;
+            }
+            self.last_try = Some(SystemTime::now());
+            match download() {
+                Ok(t) => {
+                    log!("Discord status: game list has {} exes", t.by_exe.len());
+                    if let Ok(s) = serde_json::to_string(&t) {
+                        let _ = std::fs::write(&p, s);
+                    }
+                    self.table = Some(t);
+                }
+                Err(e) => log!("Discord status: couldn't get Discord's game list: {e}"),
+            }
+        }
+    }
+
+    fn match_in(t: &Table, exe: &str) -> Option<Found> {
+        let path = exe.replace('\\', "/").to_ascii_lowercase();
+        let file = path.rsplit('/').next()?.to_string();
+        // Longest matching path tail wins.
+        t.by_exe.get(&file)?
+            .iter()
+            .filter(|(pat, _)| path == *pat || path.ends_with(&format!("/{pat}")))
+            .max_by_key(|(pat, _)| pat.len())
+            .map(|(_, f)| f.clone())
+    }
+
+    fn download() -> Result<Table, String> {
+        let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
+        let agent = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout(Duration::from_secs(30)).build();
+        let apps: Vec<serde_json::Value> = agent.get(LIST).call().map_err(|e| e.to_string())?.into_json().map_err(|e| e.to_string())?;
+        Ok(table_from(&apps))
+    }
+
+    fn table_from(apps: &[serde_json::Value]) -> Table {
+        let mut t = Table::default();
+        for app in apps {
+            let (Some(id), Some(name)) = (app["id"].as_str(), app["name"].as_str()) else { continue };
+            let icon = app["icon"].as_str().or_else(|| app["cover_image"].as_str())
+                .map(|h| format!("https://cdn.discordapp.com/app-icons/{id}/{h}.png?size=512"));
+            let found = Found { name: name.to_string(), icon };
+            for ex in app["executables"].as_array().into_iter().flatten() {
+                if ex["os"].as_str() != Some("win32") {
+                    continue;
+                }
+                let Some(n) = ex["name"].as_str() else { continue };
+                let pat = n.trim_start_matches('>').replace('\\', "/").to_ascii_lowercase();
+                let Some(file) = pat.rsplit('/').next().filter(|f| !f.is_empty()) else { continue };
+                t.by_exe.entry(file.to_string()).or_default().push((pat.clone(), found.clone()));
+            }
+        }
+        t
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn matches_by_path_tail() {
+            let apps: Vec<serde_json::Value> = serde_json::from_str(r#"[
+                {"id":"1","name":"Rocket League","icon":"abc","executables":[{"os":"win32","name":"rocketleague/binaries/win64/rocketleague.exe"}]},
+                {"id":"2","name":"League of Legends","icon":"def","executables":[{"os":"win32","name":">league of legends.exe"},{"os":"darwin","name":"x"}]}
+            ]"#).unwrap();
+            let t = table_from(&apps);
+            let name = |p: &str| match_in(&t, p).map(|f| f.name);
+            assert_eq!(name(r"C:\Games\rocketleague\Binaries\Win64\RocketLeague.exe").as_deref(), Some("Rocket League"));
+            assert_eq!(name(r"C:\Riot Games\League of Legends\Game\League of Legends.exe").as_deref(), Some("League of Legends"));
+            assert_eq!(name(r"C:\Other\RocketLeague.exe"), None);
+            assert!(match_in(&t, "x/league of legends.exe").unwrap().icon.unwrap().contains("/app-icons/2/def.png"));
+        }
     }
 }

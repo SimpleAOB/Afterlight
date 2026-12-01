@@ -21,6 +21,7 @@ mod clock;
 mod config;
 mod d3d;
 mod discord;
+mod fit;
 mod game_tag;
 mod loudness;
 mod mf;
@@ -32,6 +33,7 @@ mod update;
 mod sidecar;
 mod storage;
 mod user_settings;
+mod proc_loopback;
 mod video;
 mod video_encoder;
 mod viewing;
@@ -215,6 +217,77 @@ fn open_session(id: &str) {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Err(e) = std::process::Command::new(&exe).args(["--window", "--view", "clips", "--session", id]).spawn() {
         log!("Couldn't open the window: {e}");
+    }
+}
+
+/// Exit from the tray also closes the window, which runs as its own process
+/// (this exe with --window). Asks each one to close (WM_CLOSE on its visible
+/// top-level windows) and returns their handles for `wait_closed`.
+fn close_windows() -> Vec<HANDLE> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::Threading::*;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let exe_path = exe.to_string_lossy().to_lowercase();
+    let exe_name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut procs: Vec<(u32, HANDLE)> = Vec::new();
+    unsafe {
+        let me = GetCurrentProcessId();
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            let name = String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase();
+            if e.th32ProcessID != me && name == exe_name {
+                if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, e.th32ProcessID) {
+                    // Same exe file, not just the same name.
+                    let mut buf = [0u16; 1024];
+                    let mut n = buf.len() as u32;
+                    let same = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok()
+                        && String::from_utf16_lossy(&buf[..n as usize]).to_lowercase() == exe_path;
+                    if same {
+                        procs.push((e.th32ProcessID, h));
+                    } else {
+                        let _ = CloseHandle(h);
+                    }
+                }
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        if procs.is_empty() {
+            return Vec::new();
+        }
+        let mut after: Option<HWND> = None;
+        while let Ok(h) = FindWindowExW(None, after, PCWSTR::null(), PCWSTR::null()) {
+            if h.is_invalid() {
+                break;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid as *mut u32));
+            if IsWindowVisible(h).as_bool() && procs.iter().any(|(p, _)| *p == pid) {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            after = Some(h);
+        }
+    }
+    log!("Closing {} window process(es)", procs.len());
+    procs.into_iter().map(|(_, h)| h).collect()
+}
+
+/// Gives the windows asked to close by `close_windows` a few seconds, then ends any still open.
+fn wait_closed(procs: Vec<HANDLE>) {
+    use windows::Win32::System::Threading::{TerminateProcess, WaitForSingleObject};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    for h in procs {
+        unsafe {
+            let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
+            if WaitForSingleObject(h, left) != WAIT_OBJECT_0 {
+                log!("Window didn't close, ending it");
+                let _ = TerminateProcess(h, 0);
+            }
+            let _ = CloseHandle(h);
+        }
     }
 }
 
@@ -667,6 +740,11 @@ fn main() -> Result<()> {
         let bt = std::backtrace::Backtrace::force_capture();
         ui::paths::log(&format!("PANIC on {:?}: {info}\n{bt}", std::thread::current().name()));
     }));
+    // `--fit-test <clip> <MB> [start end]`: makes a fit-to-size copy and logs the result (for testing).
+    if let Some(i) = args.iter().position(|a| a == "--fit-test") {
+        fit::test_cli(&args[i + 1..]);
+        return Ok(());
+    }
     // The window (also "--history" from older shortcuts).
     if args.iter().any(|a| a == "--window" || a == "--history") {
         ui::run(&args);
@@ -774,8 +852,11 @@ fn main() -> Result<()> {
         }
 
         log!("Shutting down");
+        // The window is its own process: close it too.
+        let windows = close_windows();
         stop_recorder();
         let _ = MFShutdown();
+        wait_closed(windows);
         // An update was downloaded: its setup replaces the exe and restarts us.
         update::run_pending();
     }

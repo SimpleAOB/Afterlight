@@ -181,6 +181,9 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
             .unwrap_or_else(|| key_from_mtime(&md));
         let game_raw = meta.as_ref().map(|m| m.game.clone()).unwrap_or_default();
         let thumb = paths::thumb_path(&stem);
+        if !thumb.exists() {
+            let _ = std::fs::remove_file(paths::old_thumb_path(&stem));
+        }
         let mut c = Clip {
             path,
             file,

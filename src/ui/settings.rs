@@ -84,6 +84,9 @@ pub struct UserSettings {
     /// Delete the oldest clips past this many GB (favorites are kept). 0 = no limit.
     #[serde(default)]
     pub storage_limit_gb: f64,
+    /// Apps left out of the clips' system audio (the recorder's audio.rs). Not Share's list.
+    #[serde(default)]
+    pub exclude_apps: Vec<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -110,6 +113,7 @@ impl UserSettings {
         self.mic_volume = self.mic_volume.clamp(0.0, 400.0);
         self.target_lufs = self.target_lufs.clamp(-30.0, -6.0);
         self.clip_seconds = self.clip_seconds.clamp(5, 120);
+        self.exclude_apps = crate::share::settings::clean_apps(&self.exclude_apps);
         self.storage_limit_gb = if self.storage_limit_gb.is_finite() && self.storage_limit_gb >= 1.0 { self.storage_limit_gb.min(100_000.0) } else { 0.0 };
     }
 

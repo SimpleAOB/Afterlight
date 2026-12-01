@@ -89,6 +89,14 @@ pub async fn list_library(app: AppHandle, session: State<'_, Session>) -> Res<Li
 
     let games = library::games(&clips, &hs);
 
+    // Once per window: drop fit-to-size copies of clips that are gone or changed.
+    static PRUNED: std::sync::Once = std::sync::Once::new();
+    PRUNED.call_once(|| {
+        let d: std::collections::BTreeMap<String, f64> =
+            clips.iter().filter_map(|c| Some((c.path.file_name()?.to_string_lossy().to_lowercase(), c.duration?))).collect();
+        std::thread::spawn(move || crate::fit::prune(Some(&d)));
+    });
+
     // Posters for games that have none yet, when the user added a SteamGridDB key.
     if !hs.steamgriddb_key.trim().is_empty() {
         let mut tried = session.poster_tried.lock().unwrap();
@@ -233,6 +241,12 @@ pub async fn crop_clip(path: String, start: f64, end: f64, replace: Option<bool>
     }
     let _ = sidecar::write(&dst, &meta);
     paths::log(&format!("Trimmed {} to {} ({secs:.2} s)", src.display(), dst.display()));
+    if replace {
+        // Copies made from the untrimmed clip no longer match it.
+        let mut d = std::collections::BTreeMap::new();
+        d.insert(dst.file_name().unwrap_or_default().to_string_lossy().to_lowercase(), secs);
+        crate::fit::prune(Some(&d));
+    }
     Ok(Cropped { stem: stem_of(&dst), path: dst, duration: secs })
 }
 
@@ -265,6 +279,7 @@ pub async fn rename_clip(path: String, name: String) -> Res<Renamed> {
         _ => e.to_string(),
     })?;
     sidecar::rename(&src, &dst);
+    crate::fit::renamed(&src, &dst);
     // Keep the recording date, which was only in the old file name.
     if let Some(key) = library::key_from_stem(&old_stem) {
         let mut m = meta.unwrap_or_default();
@@ -285,6 +300,7 @@ pub async fn delete_clip(path: String) -> Res<()> {
     media::with_mf(move || shell::recycle(&[p2.as_path()]))?;
     sidecar::remove(&p);
     let _ = std::fs::remove_file(paths::thumb_path(&stem));
+    std::thread::spawn(|| crate::fit::prune(None));
     Ok(())
 }
 
@@ -378,6 +394,112 @@ pub async fn fetch_poster(game: String) -> Res<Option<PathBuf>> {
     Ok(r)
 }
 
+// ---- fit to size ----
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FitPreview {
+    width: u32,
+    height: u32,
+    fps: u32,
+    /// Already made: asking again is instant.
+    ready: bool,
+    /// The clip is already under the size.
+    fits: bool,
+    error: Option<String>,
+}
+
+fn fit_request_parts(path: &str, start: Option<f64>, end: Option<f64>) -> Res<(PathBuf, f64, u64, f64, f64)> {
+    let clip = clip_path(path)?;
+    let size = std::fs::metadata(&clip).map(|m| m.len()).unwrap_or(0);
+    let c2 = clip.clone();
+    let dur = media::with_mf(move || media::probe(&c2)).map_err(|e| e.to_string())?.duration;
+    let s = start.unwrap_or(0.0).max(0.0);
+    let e = end.unwrap_or(dur).min(dur);
+    Ok((clip, dur, size, s, e))
+}
+
+fn target_bytes(target_mb: f64) -> Res<u64> {
+    if !(target_mb >= 1.0 && target_mb <= 10_000.0) {
+        return Err("Pick a size from 1 MB".into());
+    }
+    Ok((target_mb * crate::fit::MB as f64) as u64)
+}
+
+/// What a copy at this size would look like (resolution, frame rate), without making it.
+#[tauri::command]
+pub async fn fit_preview(path: String, start: Option<f64>, end: Option<f64>, target_mb: f64) -> Res<FitPreview> {
+    let target = target_bytes(target_mb)?;
+    let (clip, dur, size, s, e) = fit_request_parts(&path, start, end)?;
+    let full = s <= 0.05 && e >= dur - 0.05;
+    let mut out = FitPreview { width: 0, height: 0, fps: 0, ready: false, fits: full && size <= target, error: None };
+    if out.fits {
+        return Ok(out);
+    }
+    if let Some((_, hit)) = crate::fit::find(&clip, dur, if full { 0.0 } else { s }, if full { dur } else { e }, target) {
+        (out.width, out.height, out.fps, out.ready) = (hit.width, hit.height, hit.fps, true);
+        return Ok(out);
+    }
+    let c2 = clip.clone();
+    let src = media::with_mf(move || crate::fit::source(&c2)).map_err(|e| e.to_string())?;
+    match crate::fit::plan(&src, crate::fit::video_budget(target, e - s, src.audio_bytes_per_sec)) {
+        Ok(p) => (out.width, out.height, out.fps) = (p.width, p.height, p.fps),
+        Err(msg) => out.error = Some(msg),
+    }
+    Ok(out)
+}
+
+/// Makes (or finds) a copy under `target_mb`. Sends "fit-progress" {pct, pass} while encoding.
+#[tauri::command]
+pub async fn fit_clip(app: AppHandle, path: String, start: Option<f64>, end: Option<f64>, target_mb: f64) -> Res<crate::fit::Made> {
+    let target = target_bytes(target_mb)?;
+    let (clip, dur, size, s, e) = fit_request_parts(&path, start, end)?;
+    media::with_mf(move || {
+        let req = crate::fit::Request { clip: &clip, clip_duration: dur, clip_size: size, start: s, end: e, target };
+        let last = std::cell::Cell::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        let progress = |f: f64, pass: u32| {
+            // At most ~10 updates a second.
+            if last.get().elapsed().as_millis() >= 100 || f >= 1.0 {
+                last.set(std::time::Instant::now());
+                let _ = app.emit("fit-progress", serde_json::json!({ "pct": f, "pass": pass }));
+            }
+        };
+        let r = crate::fit::make(&req, &progress);
+        if let Err(e) = &r {
+            if e != "Cancelled" {
+                paths::log(&format!("Fit to size of {} failed: {e}", clip.display()));
+            }
+        }
+        r
+    })
+}
+
+#[tauri::command]
+pub fn fit_cancel() {
+    crate::fit::cancel();
+}
+
+/// A fit-to-size copy, or a clip.
+fn copy_path(p: &str) -> Res<PathBuf> {
+    let path = PathBuf::from(p);
+    let in_sized = path.parent().is_some_and(|d| std::fs::canonicalize(d).ok() == std::fs::canonicalize(crate::fit::dir()).ok());
+    if in_sized && path.is_file() {
+        return Ok(path);
+    }
+    clip_path(p)
+}
+
+#[tauri::command]
+pub async fn fit_copy_file(path: String) -> Res<()> {
+    shell::copy_file(&copy_path(&path)?)
+}
+
+#[tauri::command]
+pub async fn fit_show(path: String) -> Res<()> {
+    shell::show_in_folder(&copy_path(&path)?);
+    Ok(())
+}
+
 // ---- settings ----
 
 #[derive(Serialize, Deserialize)]
@@ -397,6 +519,9 @@ pub struct SettingsView {
     storage_used: u64,
     #[serde(default)]
     favorites_used: u64,
+    /// Apps that have played sound, for the "Leave out" picker.
+    #[serde(default)]
+    audio_apps: Vec<String>,
 }
 
 #[tauri::command]
@@ -410,6 +535,8 @@ pub fn get_settings() -> SettingsView {
         buffer_mb_per_sec: settings::buffer_mb_per_sec(),
         storage_used,
         favorites_used,
+        // Own thread: COM in MTA, away from the window's thread.
+        audio_apps: std::thread::spawn(crate::proc_loopback::audio_apps).join().unwrap_or_default(),
     }
 }
 
@@ -422,7 +549,7 @@ pub struct Saved {
 pub fn save_settings(settings: SettingsView) -> Res<Saved> {
     let mut user = settings.user;
     // The view-only fields come back in `extra` through the flatten; drop them.
-    for k in ["autostart", "steamgriddb_key", "recorder_running", "buffer_mb_per_sec", "storage_used", "favorites_used"] {
+    for k in ["autostart", "steamgriddb_key", "recorder_running", "buffer_mb_per_sec", "storage_used", "favorites_used", "audio_apps"] {
         user.extra.remove(k);
     }
     // Keep keys the recorder added since this window opened.

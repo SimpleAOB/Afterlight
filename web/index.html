@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Afterlight</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div id="app">
   <nav class="rail" aria-label="Pages">
-    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12" rx="2.2"/><circle cx="12" cy="12" r="2.6" class="fill dot"/></svg></div>
+    <div class="mark" aria-hidden="true"><img src="logo.svg" alt=""></div>
     <button class="rail-btn on" data-page="clips" aria-label="Clips">
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.2v5.6l4.8-2.8z" class="fill"/></svg>
       <span>Clips</span>
@@ -263,6 +264,14 @@
             <div class="label"><b>Normalize loudness</b><span>&minus;14 LUFS</span></div>
             <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
           </div>
+          <div class="row stack" id="s-excl-row">
+            <div class="label"><b>Apps</b><span>Turn off to leave an app out</span></div>
+            <div class="apps" id="s-excl"></div>
+            <form class="app-add" id="s-excl-form" autocomplete="off">
+              <input class="text" id="s-excl-name" placeholder="Other app, e.g. Voicemod.exe" spellcheck="false">
+              <button class="btn" type="submit">Leave out</button>
+            </form>
+          </div>
         </section>
         <section class="card">
           <h2>Discord</h2>
@@ -333,6 +342,7 @@
     </div>
     <div class="dialog-actions">
       <button class="btn" data-act="crop" title="Trim (T)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/></svg>Trim</button>
+      <button class="btn" data-act="fit" title="Fit to size (S)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l5 5M9 5v4H5M20 4l-5 5M15 5v4h4M4 20l5-5M9 19v-4H5M20 20l-5-5M15 19v-4h4"/></svg>Fit to size</button>
       <button class="btn" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Copy file</button>
       <button class="btn" data-act="folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Show in folder</button>
       <span class="grow"></span>
@@ -376,8 +386,41 @@
     <div class="dialog-actions">
       <button class="btn ghost" data-close>Cancel</button>
       <span class="grow"></span>
+      <button class="btn" id="crop-fit" title="Fit the selection to a file size (S)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l5 5M9 5v4H5M20 4l-5 5M15 5v4h4M4 20l5-5M9 19v-4H5M20 20l-5-5M15 19v-4h4"/></svg>Fit to size</button>
       <button class="btn" id="crop-replace" title="Original goes to the Recycle Bin">Replace original</button>
       <button class="btn primary" id="crop-save">Save as new clip</button>
+    </div>
+  </div>
+</div>
+
+<!-- Fit to size -->
+<div class="overlay" id="fit" hidden>
+  <div class="dialog small fit-dialog" role="dialog" aria-modal="true" aria-labelledby="fit-title">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title" id="fit-title">Fit to size</div>
+        <div class="dialog-sub" id="fit-sub"></div>
+      </div>
+      <button class="icon-btn" data-close aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="fit-sizes" id="fit-sizes" role="radiogroup" aria-label="Size">
+      <button role="radio" data-mb="10"><b>10 MB</b><span>Discord</span></button>
+      <button role="radio" data-mb="25"><b>25 MB</b></button>
+      <button role="radio" data-mb="50"><b>50 MB</b><span>Nitro Basic</span></button>
+      <button role="radio" data-mb="100"><b>100 MB</b></button>
+      <label class="fit-custom"><input id="fit-mb" type="text" inputmode="decimal" placeholder="Other" spellcheck="false" autocomplete="off" aria-label="Other size in MB"><span>MB</span></label>
+    </div>
+    <div class="fit-status">
+      <div class="fit-note" id="fit-note"></div>
+      <div class="fit-progress" id="fit-progress" hidden><div class="fit-bar"><i id="fit-bar"></i></div><span id="fit-pct"></span></div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn ghost" id="fit-cancel">Cancel</button>
+      <span class="grow"></span>
+      <button class="btn" id="fit-folder" hidden>Show in folder</button>
+      <button class="btn primary" id="fit-go">Make copy</button>
     </div>
   </div>
 </div>
@@ -414,6 +457,7 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <script src="mock.js"></script>
+<script src="apps.js"></script>
 <script src="app.js"></script>
 <script src="share.js"></script>
 </body>
