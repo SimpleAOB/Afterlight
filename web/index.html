@@ -74,7 +74,7 @@
       <div class="crumbs"><h1>Share</h1></div>
     </header>
     <main class="scroll">
-      <div class="sheet share">
+      <div class="sheet share" data-share>
         <div class="banner" id="sh-banner" hidden></div>
 
         <section class="hero" id="sh-hero">
@@ -113,9 +113,9 @@
 
         <section class="card">
           <h2>Picture</h2>
-          <div class="row">
+          <div class="row stack">
             <div class="label"><b>Monitor</b></div>
-            <select class="select" id="sh-monitor"></select>
+            <div class="monitors" id="sh-monitors" role="radiogroup" aria-label="Monitor"></div>
           </div>
           <div class="row">
             <div class="label"><b>Quality</b><span id="sh-q-hint"></span></div>
@@ -139,73 +139,7 @@
             </div>
           </div>
         </section>
-
-        <section class="card">
-          <h2>Sound</h2>
-          <div class="row">
-            <div class="label"><b>System audio</b></div>
-            <label class="switch"><input type="checkbox" id="sh-audio"><span></span></label>
-          </div>
-          <div class="row stack" id="sh-excl-row">
-            <div class="label"><b>Apps</b><span>Turn off to leave an app out</span></div>
-            <div class="apps" id="sh-excl"></div>
-            <form class="app-add" id="sh-excl-form" autocomplete="off">
-              <input class="text" id="sh-excl-name" placeholder="Other app, e.g. Voicemod.exe" spellcheck="false">
-              <button class="btn" type="submit">Leave out</button>
-            </form>
-          </div>
-        </section>
-
-        <section class="card">
-          <h2>Privacy</h2>
-          <div class="row">
-            <div class="label"><b>Frame in link previews</b><span>Visible to anyone with the room name</span></div>
-            <label class="switch"><input type="checkbox" id="sh-preview"><span></span></label>
-          </div>
-          <div class="row">
-            <div class="label"><b>Most viewers</b></div>
-            <input class="text num" id="sh-max" type="number" min="1" max="20">
-          </div>
-        </section>
-
-        <details class="card more" id="sh-more">
-          <summary><h2>Advanced</h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg></summary>
-          <div class="row">
-            <div class="label"><b>Encoder</b></div>
-            <select class="select short" id="sh-quality">
-              <option value="0">Fastest</option>
-              <option value="50">Balanced</option>
-              <option value="100">Best quality</option>
-            </select>
-          </div>
-          <div class="row">
-            <div class="label"><b>Keyframes</b></div>
-            <select class="select short" id="sh-key">
-              <option value="0">Auto</option>
-              <option value="1">Every 1 s</option>
-              <option value="2">Every 2 s</option>
-              <option value="4">Every 4 s</option>
-            </select>
-          </div>
-          <div class="row">
-            <div class="label"><b>Audio bitrate</b></div>
-            <select class="select short" id="sh-akbps">
-              <option value="64">64 kbps</option>
-              <option value="96">96 kbps</option>
-              <option value="128">128 kbps</option>
-              <option value="192">192 kbps</option>
-            </select>
-          </div>
-          <div class="row">
-            <div class="label"><b>Server</b></div>
-            <input class="text grow2" id="sh-server" placeholder="https://afterlight.simpleaob.com" spellcheck="false" autocomplete="off">
-          </div>
-          <div class="row">
-            <div class="label"><b>UDP port</b><span>0 = any</span></div>
-            <input class="text num" id="sh-port" type="number" min="0" max="65535">
-          </div>
-          <p class="note" id="sh-net"></p>
-        </details>
+        <button class="linkbtn more-link" id="sh-more-settings">Sound, privacy and connection settings</button>
       </div>
     </main>
   </section>
@@ -217,87 +151,199 @@
       <div class="tools"><span class="saved" id="settings-note"></span></div>
     </header>
     <main class="scroll">
-      <div class="sheet narrow">
-        <section class="card">
-          <h2>Recording</h2>
-          <div class="row">
-            <div class="label"><b>Clip length</b><span id="s-len-hint"></span></div>
-            <div class="slider-wrap">
-              <input type="range" id="s-len" min="0" max="9" step="1" aria-label="Clip length">
-              <output id="s-len-v">30 s</output>
+      <div class="sheet settings">
+        <nav class="tabs" id="s-tabs" aria-label="Settings sections">
+          <button data-tab="general">General</button>
+          <button data-tab="clips">Clips</button>
+          <button data-tab="audio">Audio</button>
+          <button data-tab="share">Share</button>
+        </nav>
+        <div class="tab" data-tab="general">
+          <section class="card">
+            <h2>General</h2>
+            <div class="row">
+              <div class="label"><b>Start with Windows</b></div>
+              <label class="switch"><input type="checkbox" id="s-auto"><span></span></label>
             </div>
-          </div>
-          <div class="row">
-            <div class="label"><b>Save clip hotkey</b></div>
-            <button class="keycap" id="s-hotkey">F7</button>
-          </div>
-          <div class="row">
-            <div class="label"><b>Shrink clips with AV1</b></div>
-            <label class="switch"><input type="checkbox" id="s-shrink"><span></span></label>
-          </div>
-          <div class="row">
-            <div class="label"><b>Show clips when a game closes</b></div>
-            <label class="switch"><input type="checkbox" id="s-after"><span></span></label>
-          </div>
-          <div class="row">
-            <div class="label"><b>Storage limit</b><span id="s-limit-hint"></span></div>
-            <select class="select short" id="s-limit" aria-label="Storage limit"></select>
-          </div>
-        </section>
-        <section class="card">
-          <h2>Audio</h2>
-          <div class="row">
-            <div class="label"><b>System audio</b></div>
-            <div class="slider-wrap">
-              <input type="range" id="s-sys" min="0" max="400" step="5" aria-label="System audio volume">
-              <output id="s-sys-v">100%</output>
+          </section>
+          <section class="card">
+            <h2>Discord</h2>
+            <div class="row">
+              <div class="label"><b>Show in Discord</b></div>
+              <label class="switch"><input type="checkbox" id="s-discord"><span></span></label>
             </div>
-          </div>
-          <div class="row">
-            <div class="label"><b>Microphone</b></div>
-            <div class="slider-wrap">
-              <input type="range" id="s-mic" min="0" max="400" step="5" aria-label="Microphone volume">
-              <output id="s-mic-v">100%</output>
+            <div class="row" id="s-dcount-row">
+              <div class="label"><b>Show clips this week</b></div>
+              <label class="switch"><input type="checkbox" id="s-dcount"><span></span></label>
             </div>
-          </div>
-          <div class="row">
-            <div class="label"><b>Normalize loudness</b><span>&minus;14 LUFS</span></div>
-            <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
-          </div>
-          <div class="row stack" id="s-excl-row">
-            <div class="label"><b>Apps</b><span>Turn off to leave an app out</span></div>
-            <div class="apps" id="s-excl"></div>
-            <form class="app-add" id="s-excl-form" autocomplete="off">
-              <input class="text" id="s-excl-name" placeholder="Other app, e.g. Voicemod.exe" spellcheck="false">
-              <button class="btn" type="submit">Leave out</button>
-            </form>
-          </div>
-        </section>
-        <section class="card">
-          <h2>Discord</h2>
-          <div class="row">
-            <div class="label"><b>Show in Discord</b></div>
-            <label class="switch"><input type="checkbox" id="s-discord"><span></span></label>
-          </div>
-          <div class="row" id="s-dcount-row">
-            <div class="label"><b>Show clips this week</b></div>
-            <label class="switch"><input type="checkbox" id="s-dcount"><span></span></label>
-          </div>
-        </section>
-        <section class="card">
-          <h2>Posters</h2>
-          <div class="row">
-            <div class="label"><b>SteamGridDB key</b><span>For non-Steam games</span></div>
-            <input class="text grow2" id="s-sgdb" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="off">
-          </div>
-        </section>
-        <section class="card">
-          <h2>General</h2>
-          <div class="row">
-            <div class="label"><b>Start with Windows</b></div>
-            <label class="switch"><input type="checkbox" id="s-auto"><span></span></label>
-          </div>
-        </section>
+          </section>
+        </div>
+        <div class="tab" data-tab="clips" hidden>
+          <section class="card">
+            <h2>Recording</h2>
+            <div class="row">
+              <div class="label"><b>Clip length</b><span id="s-len-hint"></span></div>
+              <div class="slider-wrap">
+                <input type="range" id="s-len" min="0" max="9" step="1" aria-label="Clip length">
+                <output id="s-len-v">30 s</output>
+              </div>
+            </div>
+            <div class="row">
+              <div class="label"><b>Save clip hotkey</b></div>
+              <button class="keycap" id="s-hotkey">F7</button>
+            </div>
+            <div class="row">
+              <div class="label"><b>Shrink clips with AV1</b></div>
+              <label class="switch"><input type="checkbox" id="s-shrink"><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><b>Show clips when a game closes</b></div>
+              <label class="switch"><input type="checkbox" id="s-after"><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><b>Storage limit</b><span id="s-limit-hint"></span></div>
+              <select class="select short" id="s-limit" aria-label="Storage limit"></select>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Posters</h2>
+            <div class="row">
+              <div class="label"><b>SteamGridDB key</b><span>For non-Steam games</span></div>
+              <input class="text grow2" id="s-sgdb" type="password" placeholder="Paste your key" spellcheck="false" autocomplete="off">
+            </div>
+          </section>
+        </div>
+        <div class="tab" data-tab="audio" hidden>
+          <section class="card">
+            <h2>Clip audio</h2>
+            <div class="row">
+              <div class="label"><b>System audio</b></div>
+              <div class="slider-wrap">
+                <input type="range" id="s-sys" min="0" max="400" step="5" aria-label="System audio volume">
+                <output id="s-sys-v">100%</output>
+              </div>
+            </div>
+            <div class="row">
+              <div class="label"><b>Voice chat</b><span>Discord, TeamSpeak, Teams…</span></div>
+              <div class="slider-wrap">
+                <input type="range" id="s-voice" min="0" max="400" step="5" aria-label="Voice chat volume">
+                <output id="s-voice-v">100%</output>
+              </div>
+            </div>
+            <div class="row">
+              <div class="label"><b>Microphone</b></div>
+              <div class="slider-wrap">
+                <input type="range" id="s-mic" min="0" max="400" step="5" aria-label="Microphone volume">
+                <output id="s-mic-v">100%</output>
+              </div>
+            </div>
+            <div class="row">
+              <div class="label"><b>Mic in clips</b><span>Always kept on its own track too</span></div>
+              <label class="switch"><input type="checkbox" id="s-mic-mix"><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><b>Voice chat in clips</b></div>
+              <label class="switch"><input type="checkbox" id="s-voice-mix"><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><b>Remove mic noise</b><span>Done when a clip is saved</span></div>
+              <label class="switch"><input type="checkbox" id="s-denoise"><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><b>Normalize loudness</b><span>&minus;14 LUFS</span></div>
+              <label class="switch"><input type="checkbox" id="s-norm"><span></span></label>
+            </div>
+            <div class="row stack" id="s-excl-row">
+              <div class="label"><b>Apps</b><span>Turn off to leave an app out</span></div>
+              <div class="apps" id="s-excl"></div>
+              <form class="app-add" id="s-excl-form" autocomplete="off">
+                <input class="text" id="s-excl-name" placeholder="Other app, e.g. Voicemod.exe" spellcheck="false">
+                <button class="btn" type="submit">Leave out</button>
+              </form>
+            </div>
+          </section>
+        </div>
+        <div class="tab" data-tab="share" data-share hidden>
+          <section class="card">
+            <h2>Sound</h2>
+            <div class="row">
+              <div class="label"><b>System audio</b></div>
+              <label class="switch"><input type="checkbox" id="sh-audio"><span></span></label>
+            </div>
+            <div class="row stack" id="sh-excl-row">
+              <div class="label"><b>Apps</b><span>Turn off to leave an app out</span></div>
+              <div class="apps" id="sh-excl"></div>
+              <form class="app-add" id="sh-excl-form" autocomplete="off">
+                <input class="text" id="sh-excl-name" placeholder="Other app, e.g. Voicemod.exe" spellcheck="false">
+                <button class="btn" type="submit">Leave out</button>
+              </form>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Auto quality</h2>
+            <div class="row">
+              <div class="label"><b>Use up to</b><span>Of the slowest viewer’s connection</span></div>
+              <select class="select short" id="sh-pct">
+                <option value="75">75%</option>
+                <option value="80">80%</option>
+                <option value="85">85%</option>
+                <option value="90">90%</option>
+              </select>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Privacy</h2>
+            <div class="row">
+              <div class="label"><b>Frame in link previews</b><span>Visible to anyone with the room name</span></div>
+              <label class="switch"><input type="checkbox" id="sh-preview"><span></span></label>
+            </div>
+            <div class="row">
+              <div class="label"><b>Most viewers</b></div>
+              <input class="text num" id="sh-max" type="number" min="1" max="20">
+            </div>
+          </section>
+          <section class="card">
+            <h2>Encoding</h2>
+            <div class="row">
+              <div class="label"><b>Encoder</b></div>
+              <select class="select short" id="sh-quality">
+                <option value="0">Fastest</option>
+                <option value="50">Balanced</option>
+                <option value="100">Best quality</option>
+              </select>
+            </div>
+            <div class="row">
+              <div class="label"><b>Keyframes</b></div>
+              <select class="select short" id="sh-key">
+                <option value="0">Auto</option>
+                <option value="1">Every 1 s</option>
+                <option value="2">Every 2 s</option>
+                <option value="4">Every 4 s</option>
+              </select>
+            </div>
+            <div class="row">
+              <div class="label"><b>Audio bitrate</b></div>
+              <select class="select short" id="sh-akbps">
+                <option value="64">64 kbps</option>
+                <option value="96">96 kbps</option>
+                <option value="128">128 kbps</option>
+                <option value="192">192 kbps</option>
+              </select>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Connection</h2>
+            <div class="row">
+              <div class="label"><b>Server</b></div>
+              <input class="text grow2" id="sh-server" placeholder="https://afterlight.simpleaob.com" spellcheck="false" autocomplete="off">
+            </div>
+            <div class="row">
+              <div class="label"><b>UDP port</b><span>0 = any</span></div>
+              <input class="text num" id="sh-port" type="number" min="0" max="65535">
+            </div>
+            <p class="note" id="sh-net"></p>
+          </section>
+        </div>
       </div>
     </main>
   </section>
@@ -343,6 +389,8 @@
     <div class="dialog-actions">
       <button class="btn" data-act="crop" title="Trim (T)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/></svg>Trim</button>
       <button class="btn" data-act="fit" title="Fit to size (S)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4l5 5M9 5v4H5M20 4l-5 5M15 5v4h4M4 20l5-5M9 19v-4H5M20 20l-5-5M15 19v-4h4"/></svg>Fit to size</button>
+      <button class="btn toggle" data-act="mic" aria-pressed="true" title="Mic in this clip" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/><path class="slash" d="M4 4l16 16"/></svg>Mic</button>
+      <button class="btn toggle" data-act="voice" aria-pressed="true" title="Voice chat in this clip" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="3.5" y="13" width="4" height="7" rx="1.5"/><rect x="16.5" y="13" width="4" height="7" rx="1.5"/><path class="slash" d="M4 4l16 16"/></svg>Voice chat</button>
       <button class="btn" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>Copy file</button>
       <button class="btn" data-act="folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>Show in folder</button>
       <span class="grow"></span>

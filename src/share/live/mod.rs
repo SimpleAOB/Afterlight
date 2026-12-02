@@ -37,6 +37,9 @@ pub struct ViewerInfo {
     pub kbps: u32,
     pub rtt_ms: u32,
     pub loss_pct: f32,
+    /// Estimated bandwidth to this viewer (Auto quality only; 0 = unknown).
+    #[serde(default)]
+    pub bwe_kbps: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
@@ -114,7 +117,7 @@ impl Live {
         }
 
         {
-            let cfg = net::NetConfig { socket, lan, max_viewers: s.max_viewers as usize };
+            let cfg = net::NetConfig { socket, lan, max_viewers: s.max_viewers as usize, bwe: s.auto };
             let st = status.clone();
             threads.push(
                 std::thread::Builder::new()

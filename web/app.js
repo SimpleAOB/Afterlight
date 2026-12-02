@@ -13,7 +13,7 @@ const fileUrl = p => (!p ? '' : TAURI ? TAURI.core.convertFileSrc(p, 'clip') + c
 function clipVersion(p) {
   if (!/\.mp4$/i.test(p)) return '';
   const c = state.lib.clips.find(x => x.path === p);
-  return c?.size ? `?v=${c.size}` : '';
+  return c?.size ? `?v=${c.size}${c.modified ? '-' + c.modified : ''}` : '';
 }
 // Tells the tray app which clip the player / trim view has open, so the AV1
 // shrink waits to replace that file until it's closed.
@@ -72,9 +72,29 @@ function showPage(p) {
   document.querySelectorAll('.rail-btn').forEach(b => b.classList.toggle('on', b.dataset.page === p));
   if (p === 'clips' && was !== 'clips') loadLibrary();
   if (p === 'settings') loadSettings();
-  window.Share?.shown(p === 'share');
+  window.Share?.shown(p === 'share', p === 'settings' && settingsTab === 'share');
 }
 document.querySelectorAll('.rail-btn').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+
+// Settings sections (one at a time); the last one picked is remembered.
+const TABS = ['general', 'clips', 'audio', 'share'];
+let settingsTab = 'general';
+try { const t = localStorage.getItem('settingsTab'); if (TABS.includes(t)) settingsTab = t; } catch (e) {}
+function showSettingsTab(t) {
+  if (!TABS.includes(t)) t = 'general';
+  settingsTab = t;
+  try { localStorage.setItem('settingsTab', t); } catch (e) {}
+  document.querySelectorAll('#page-settings .tab').forEach(el => { el.hidden = el.dataset.tab !== t; });
+  document.querySelectorAll('#s-tabs button').forEach(b => {
+    b.classList.toggle('on', b.dataset.tab === t);
+    b.setAttribute('aria-current', b.dataset.tab === t ? 'page' : 'false');
+  });
+  $('#page-settings .scroll').scrollTop = 0;
+  if (page === 'settings') window.Share?.shown(false, t === 'share');
+}
+$('#s-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showSettingsTab(b.dataset.tab); });
+window.openSettings = tab => { showSettingsTab(tab); showPage('settings'); };
+showSettingsTab(settingsTab);
 
 // ---------------------------------------------------------------- formatting
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -164,6 +184,8 @@ async function loadLibrary() {
 }
 
 const gameName = raw => state.lib.games.find(g => g.raw === raw)?.name ?? (raw || 'Untagged');
+// What a clip is called in the app: its title, a custom file name, or when it was recorded.
+const clipName = c => c.title || (c.renamed ? c.stem : whenLabel(c.key));
 const gameOf = raw => state.lib.games.find(g => g.raw === raw);
 
 function clipsInView() {
@@ -171,7 +193,7 @@ function clipsInView() {
     ? state.lib.clips.filter(c => c.session === state.session)
     : state.lib.clips.filter(c => state.game === null || c.gameRaw === state.game);
   const q = state.query.trim().toLowerCase();
-  if (q) list = list.filter(c => `${c.stem} ${c.game} ${whenLabel(c.key)}`.toLowerCase().includes(q));
+  if (q) list = list.filter(c => `${c.title ?? ''} ${c.stem} ${c.game} ${whenLabel(c.key)}`.toLowerCase().includes(q));
   const by = {
     Date: (a, b) => a.key.localeCompare(b.key),
     Game: (a, b) => a.game.localeCompare(b.game) || a.key.localeCompare(b.key),
@@ -241,7 +263,8 @@ function renderClips() {
   const showGame = state.game === null && !state.session;
   $('#clips').innerHTML = list.map(c => {
     const thumb = c.thumb ? `style="background-image:url('${fileUrl(c.thumb)}')"` : '';
-    const parts = [showGame ? esc(c.game) : null, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps}` : ''), c.av1 ? 'AV1' : null, c.renamed ? esc(c.stem) : null].filter(Boolean);
+    const named = c.title || c.renamed;
+    const parts = [named ? whenLabel(c.key) : null, showGame ? esc(c.game) : null, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps}` : ''), c.av1 ? 'AV1' : null].filter(Boolean);
     return `<button class="clip${state.selected === c.stem ? ' sel' : ''}" data-stem="${esc(c.stem)}">
       <div class="thumb${c.thumb ? '' : ' loading'}" ${thumb}>
         ${c.croppedFrom ? `<span class="badge">${ICON.scissors}Trimmed</span>` : ''}
@@ -249,8 +272,8 @@ function renderClips() {
         <span class="playglyph">${ICON.play}</span><span class="dur">${fmtLen(c.duration)}</span>
       </div>
       <div class="info">
-        <div class="line1"><span class="when" title="${esc(c.file)}">${esc(c.renamed ? c.stem : whenLabel(c.key))}</span><span class="size">${fmtSize(c.size)}</span></div>
-        <div class="line2">${(c.renamed ? [whenLabel(c.key), ...parts.slice(0, -1)] : parts).join('<span class="dot">·</span>')}</div>
+        <div class="line1"><span class="when" title="${esc(c.file)}">${esc(clipName(c))}</span><span class="size">${fmtSize(c.size)}</span></div>
+        <div class="line2">${parts.join('<span class="dot">·</span>')}</div>
       </div>
     </button>`;
   }).join('');
@@ -383,7 +406,8 @@ function clipMenuItems(c) {
     { label: c.favorite ? 'Unfavorite' : 'Favorite', icon: c.favorite ? ICON.starOn : ICON.star, key: 'F', run: () => toggleFavorite(c.stem) },
     { label: 'Trim…', icon: ICON.scissors, key: 'T', run: () => openCrop(c.stem) },
     { label: 'Fit to size…', icon: ICON.fit, key: 'S', run: () => openFit(c.stem) },
-    { label: 'Rename…', icon: ICON.rename, key: 'F2', run: () => renameClip(c.stem) },
+    { label: 'Title…', icon: ICON.rename, key: 'F2', run: () => titleClip(c.stem) },
+    { label: 'Rename file…', icon: ICON.rename, run: () => renameClip(c.stem) },
     '-',
     { label: 'Copy file', icon: ICON.copy, key: 'Ctrl+C', run: () => run(invoke('copy_file', { path: c.path }), 'Copied') },
     { label: 'Copy path', icon: ICON.link, run: () => run(invoke('copy_text', { text: c.path }), 'Path copied') },
@@ -481,6 +505,15 @@ function renameClip(stem) {
     await loadLibrary();
   });
 }
+function titleClip(stem) {
+  const c = clipBy(stem);
+  askName('Clip title', 'Title', c.title ?? '', '', async title => {
+    if (title === (c.title ?? '')) return;
+    await invoke('set_clip_title', { path: c.path, title });
+    toast(title ? 'Title saved' : 'Title removed');
+    await loadLibrary();
+  });
+}
 function renameGame(raw) {
   askName('Rename game', 'Name', gameName(raw), '', async name => {
     await invoke('rename_game', { raw, name });
@@ -496,7 +529,7 @@ function deleteClip(stem) {
   $('#confirm-title').textContent = 'Delete this clip?';
   $('#confirm-ok').textContent = 'Move to Recycle Bin';
   confirmCancel = null;
-  $('#confirm-text').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} (${fmtSize(c.size)})`;
+  $('#confirm-text').textContent = `${clipName(c)} (${fmtSize(c.size)})`;
   confirmOk = async () => {
     const idx = state.visible.findIndex(x => x.stem === stem);
     await run(invoke('delete_clip', { path: c.path }), 'Moved to the Recycle Bin');
@@ -519,16 +552,18 @@ $('#confirm-ok').addEventListener('click', async () => {
 const player = {
   v: $('#player-video'),
   stem: null,
-  load(stem) {
+  load(stem, at = 0, autoplay = true) {
     const c = clipBy(stem);
     if (!c) return;
     this.stem = stem;
     select(stem);
-    $('#player-title').textContent = c.renamed ? c.stem : whenLabel(c.key);
+    $('#player-title').textContent = clipName(c);
     syncPlayerFav();
+    syncPlayerAudio();
     $('#player-sub').textContent = [c.game, resLabel(c.width, c.height) + (c.fps ? ` ${c.fps} fps` : ''), fmtLen(c.duration), fmtSize(c.size)].filter(Boolean).join(' · ');
     this.v.src = fileUrl(c.path);
-    this.v.play().catch(() => {});
+    if (at) this.v.addEventListener('loadedmetadata', () => { this.v.currentTime = at; }, { once: true });
+    if (autoplay) this.v.play().catch(() => {});
     const i = state.visible.findIndex(x => x.stem === stem);
     $('#player-prev').disabled = i <= 0;
     $('#player-next').disabled = i < 0 || i >= state.visible.length - 1;
@@ -548,6 +583,37 @@ function syncPlayerFav() {
   b.title = c.favorite ? 'Unfavorite (F)' : 'Favorite (F)';
 }
 $('#player-fav').addEventListener('click', () => toggleFavorite(player.stem));
+// Mic / Voice chat: rebuilds the clip's main audio track from its separate tracks.
+function syncPlayerAudio() {
+  const c = clipBy(player.stem);
+  for (const k of ['mic', 'voice']) {
+    const b = $(`#player [data-act="${k}"]`);
+    b.hidden = !c?.audio;
+    if (!c?.audio) continue;
+    b.setAttribute('aria-pressed', String(!!c.audio[k]));
+    b.classList.toggle('busy', !!player.busy);
+  }
+}
+async function toggleClipAudio(which) {
+  const c = clipBy(player.stem);
+  if (!c?.audio || player.busy) return;
+  const next = { ...c.audio, [which]: !c.audio[which] };
+  const at = pv.currentTime, playing = !pv.paused;
+  player.busy = true;
+  syncPlayerAudio();
+  player.stop(); // let go of the file so it can be replaced
+  try {
+    await invoke('set_clip_audio', { path: c.path, mic: next.mic, voice: next.voice });
+    const name = which === 'mic' ? 'Mic' : 'Voice chat';
+    toast(next[which] ? `${name} back in` : `${name} removed`);
+    await loadLibrary();
+  } catch (e) {
+    toast(`Couldn't change the sound: ${e}`, true);
+  }
+  player.busy = false;
+  if (!$('#player').hidden && player.stem === c.stem) player.load(c.stem, at, playing);
+  else syncPlayerAudio();
+}
 function openPlayer(stem) {
   openDialog('player');
   player.load(stem);
@@ -590,6 +656,8 @@ $('#player .dialog-actions').addEventListener('click', e => {
   ({
     crop: () => { const t = pv.currentTime; closeDialog('player'); openCrop(c.stem, t); },
     fit: () => { pv.pause(); openFit(c.stem); },
+    mic: () => toggleClipAudio('mic'),
+    voice: () => toggleClipAudio('voice'),
     copy: () => run(invoke('copy_file', { path: c.path }), 'Copied'),
     folder: () => invoke('show_in_folder', { path: c.path }),
     delete: () => deleteClip(c.stem),
@@ -622,7 +690,7 @@ const crop = {
     this.start = 0;
     this.end = this.dur;
     this.keys = [];
-    $('#crop-sub').textContent = `${c.renamed ? c.stem : whenLabel(c.key)} · ${c.game} · ${fmtLen(c.duration)}`;
+    $('#crop-sub').textContent = `${clipName(c)} · ${c.game} · ${fmtLen(c.duration)}`;
     $('#strip').innerHTML = '';
     $('#keys').innerHTML = '';
     this.v.src = fileUrl(c.path);
@@ -891,7 +959,7 @@ function openFit(stem, range = null) {
   fit.stem = stem;
   fit.range = range && (range.start > 0.05 || range.end < (c.duration || 0) - 0.05) ? range : null;
   fit.result = null;
-  const name = c.renamed ? c.stem : whenLabel(c.key);
+  const name = clipName(c);
   $('#fit-sub').textContent = fit.range
     ? `${name} · ${fmtTime(fit.range.start)}–${fmtTime(fit.range.end)}`
     : `${name} · ${fmtLen(c.duration)} · ${fmtSize(c.size)}`;
@@ -1011,6 +1079,10 @@ async function loadSettings() {
   const s = settings;
   setRange('#s-sys', s.system_volume);
   setRange('#s-mic', s.mic_volume);
+  setRange('#s-voice', s.voice_volume ?? 100);
+  $('#s-mic-mix').checked = s.mic_in_mix !== false;
+  $('#s-voice-mix').checked = s.voice_in_mix !== false;
+  $('#s-denoise').checked = s.mic_denoise === true;
   $('#s-norm').checked = s.normalize;
   $('#s-shrink').checked = s.shrink_av1 !== false;
   $('#s-after').checked = s.clips_after_game !== false;
@@ -1031,20 +1103,23 @@ const nearest = (arr, v) => arr.reduce((a, b) => (Math.abs(b - v) < Math.abs(a -
 function setRange(sel, v) { const el = $(sel); el.value = v; paintRange(el); }
 function paintRange(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min)) * 100 + '%'); }
 function syncSettingsLabels() {
-  const sys = +$('#s-sys').value, mic = +$('#s-mic').value, len = LENGTHS[+$('#s-len').value];
+  const sys = +$('#s-sys').value, mic = +$('#s-mic').value, voice = +$('#s-voice').value, len = LENGTHS[+$('#s-len').value];
   $('#s-sys-v').textContent = sys + '%';
   $('#s-mic-v').textContent = mic + '%';
+  $('#s-voice-v').textContent = voice + '%';
   $('#s-sys-v').classList.toggle('boost', sys > 100);
   $('#s-mic-v').classList.toggle('boost', mic > 100);
+  $('#s-voice-v').classList.toggle('boost', voice > 100);
   $('#s-excl-row').classList.toggle('off', sys === 0);
   $('#s-len-v').textContent = lenLabel(len);
   const mb = settings?.buffer_mb_per_sec ? Math.round(len * settings.buffer_mb_per_sec) : null;
   $('#s-len-hint').textContent = mb ? `About ${mb >= 1000 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB'} of RAM` : '';
 }
-for (const id of ['#s-sys', '#s-mic', '#s-len']) {
+for (const id of ['#s-sys', '#s-mic', '#s-voice', '#s-len']) {
   $(id).addEventListener('input', e => { paintRange(e.target); syncSettingsLabels(); queueSave(); });
 }
 $('#s-norm').addEventListener('change', queueSave);
+for (const id of ['#s-mic-mix', '#s-voice-mix', '#s-denoise']) $(id).addEventListener('change', queueSave);
 $('#s-shrink').addEventListener('change', queueSave);
 $('#s-after').addEventListener('change', queueSave);
 $('#s-discord').addEventListener('change', () => { syncDiscordRow(); queueSave(); });
@@ -1117,6 +1192,10 @@ async function saveSettings() {
   if (!settings) return;
   settings.system_volume = +$('#s-sys').value;
   settings.mic_volume = +$('#s-mic').value;
+  settings.voice_volume = +$('#s-voice').value;
+  settings.mic_in_mix = $('#s-mic-mix').checked;
+  settings.voice_in_mix = $('#s-voice-mix').checked;
+  settings.mic_denoise = $('#s-denoise').checked;
   settings.normalize = $('#s-norm').checked;
   settings.shrink_av1 = $('#s-shrink').checked;
   settings.clips_after_game = $('#s-after').checked;
@@ -1225,7 +1304,7 @@ document.addEventListener('keydown', e => {
       else if (e.key === 'ArrowRight') { e.preventDefault(); pv.currentTime = Math.min(pv.duration || 0, pv.currentTime + 5); }
       else if (e.key === 'PageUp' || e.key === ',') player.step(-1);
       else if (e.key === 'PageDown' || e.key === '.') player.step(1);
-      else if (e.key === 'F2') { e.preventDefault(); renameClip(player.stem); }
+      else if (e.key === 'F2') { e.preventDefault(); titleClip(player.stem); }
       else if (e.key === 't' && !e.ctrlKey) { e.preventDefault(); const t = pv.currentTime; closeDialog('player'); openCrop(player.stem, t); }
       else if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.altKey) { e.preventDefault(); pv.pause(); openFit(player.stem); }
       else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey) toggleFavorite(player.stem);
@@ -1247,7 +1326,7 @@ document.addEventListener('keydown', e => {
     const c = clipBy(state.selected);
     if (e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) { e.preventDefault(); return goHome(); }
     if (!c) return;
-    if (e.key === 'F2') { e.preventDefault(); renameClip(c.stem); }
+    if (e.key === 'F2') { e.preventDefault(); titleClip(c.stem); }
     else if (e.key === 'Delete') deleteClip(c.stem);
     else if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.altKey) toggleFavorite(c.stem);
     else if (e.key === 'Enter') { e.preventDefault(); openPlayer(c.stem); }

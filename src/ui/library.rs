@@ -90,6 +90,8 @@ pub struct Clip {
     pub key: String,
     /// The file no longer has the Clip_<date>_<time> name.
     pub renamed: bool,
+    /// Title set in Clip History, if any.
+    pub title: Option<String>,
     pub game: String,
     pub game_raw: String,
     pub size: u64,
@@ -105,8 +107,19 @@ pub struct Clip {
     pub thumb: Option<PathBuf>,
     /// The game session it was saved in (fullscreen apps only).
     pub session: Option<String>,
+    /// Separate audio tracks: what the main track has in it now (None = only one track).
+    pub audio: Option<AudioMix>,
+    /// Last write time (ms since 1970), part of the player's file address so
+    /// a changed file isn't served from cache.
+    pub modified: u64,
     #[serde(skip)]
     pub steam_appid: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct AudioMix {
+    pub mic: bool,
+    pub voice: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -170,7 +183,7 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
         let file = e.file_name().to_string_lossy().into_owned();
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         // Work files: a trim being written, or an AV1 shrink being written or swapped in.
-        if stem.ends_with(".crop-tmp") || stem.ends_with(".av1-tmp") || stem.ends_with(".h264-old") {
+        if stem.ends_with(".crop-tmp") || stem.ends_with(".audio-tmp") || stem.ends_with(".av1-tmp") || stem.ends_with(".h264-old") {
             continue;
         }
         let meta = store.get(&path);
@@ -190,6 +203,7 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
             stem: stem.clone(),
             key,
             renamed,
+            title: meta.as_ref().and_then(|m| m.title.clone()),
             game: hs.display_game(&game_raw),
             game_raw,
             size: md.len(),
@@ -202,6 +216,11 @@ pub fn scan(dir: &Path, hs: &HistorySettings) -> Vec<Clip> {
             favorite: meta.as_ref().is_some_and(|m| m.favorite),
             thumb: thumb.exists().then_some(thumb),
             session: meta.as_ref().and_then(|m| m.extra.get("session")).and_then(|v| v.as_str()).map(String::from),
+            audio: meta.as_ref().and_then(|m| m.extra.get("audio")).filter(|a| a.get("tracks").and_then(|t| t.as_array()).is_some_and(|t| t.len() >= 4)).map(|a| AudioMix {
+                mic: a.get("mic").and_then(|v| v.as_bool()).unwrap_or(true),
+                voice: a.get("voice").and_then(|v| v.as_bool()).unwrap_or(true),
+            }),
+            modified: md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0),
             steam_appid: meta.as_ref().and_then(|m| m.steam_appid),
         };
         if let Some(m) = &meta {

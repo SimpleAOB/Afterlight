@@ -49,6 +49,9 @@ struct Pending {
     src: PathBuf,
     tmp: PathBuf,
     before: u64,
+    /// The clip's modified time when the encode started: it changes when the
+    /// clip's sound is changed in the player meanwhile.
+    mtime: Option<std::time::SystemTime>,
     after: u64,
     secs: f64,
 }
@@ -159,6 +162,7 @@ fn shrink_one(src: &Path) -> Option<Pending> {
     let tmp = src.with_extension("av1-tmp.mp4");
     let t0 = std::time::Instant::now();
     let before = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    let mtime = std::fs::metadata(src).and_then(|m| m.modified()).ok();
     match transcode(src, &tmp) {
         Ok(Outcome::AlreadyAv1) => mark(src, "av1"),
         Ok(Outcome::Done { src_secs, out_secs }) => {
@@ -171,7 +175,11 @@ fn shrink_one(src: &Path) -> Option<Pending> {
                 let _ = std::fs::remove_file(&tmp);
                 mark(src, "kept: AV1 was not smaller");
             } else {
-                let p = Pending { src: src.to_path_buf(), tmp, before, after, secs: t0.elapsed().as_secs_f64() };
+                let reference = crate::mp4meta::audio_sample_sizes(src).ok();
+                if let Err(e) = crate::mp4meta::label_audio(&tmp, &crate::tracks::NAMES, reference.as_deref()) {
+                    crate::log!("Shrink: couldn't label the audio tracks: {e}");
+                }
+                let p = Pending { src: src.to_path_buf(), tmp, before, mtime, after, secs: t0.elapsed().as_secs_f64() };
                 if crate::viewing::is_open(src) {
                     crate::log!("Shrink: {} is open; swapping in the AV1 file once it's closed", src.display());
                     return Some(p);
@@ -188,8 +196,20 @@ fn shrink_one(src: &Path) -> Option<Pending> {
     None
 }
 
+/// The clip is still the file the AV1 copy was made from.
+fn unchanged(p: &Pending) -> bool {
+    std::fs::metadata(&p.src).is_ok_and(|m| m.len() == p.before && m.modified().ok() == p.mtime)
+}
+
 /// Swaps in a finished AV1 file. Gives it back if the clip is still in use.
 fn try_swap(p: Pending) -> Option<Pending> {
+    if p.src.exists() && !unchanged(&p) {
+        // Changed meanwhile (new sound): encode it again from the new file.
+        let _ = std::fs::remove_file(&p.tmp);
+        crate::log!("Shrink: {} changed while it was encoded; starting over", p.src.display());
+        enqueue(&p.src);
+        return None;
+    }
     match swap(&p.src, &p.tmp) {
         Ok(()) => {
             crate::log!(
@@ -220,8 +240,7 @@ fn try_swap(p: Pending) -> Option<Pending> {
 fn retry_swaps(pending: &mut Vec<Pending>) {
     let mut keep = Vec::new();
     for p in pending.drain(..) {
-        let unchanged = std::fs::metadata(&p.src).is_ok_and(|m| m.len() == p.before);
-        if !unchanged || !p.tmp.exists() {
+        if !p.src.exists() || !p.tmp.exists() {
             let _ = std::fs::remove_file(&p.tmp);
             continue;
         }

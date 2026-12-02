@@ -13,8 +13,17 @@ use crate::config;
 pub enum Track {
     Video,
     Mix,
-    SystemAudio,
+    System,
     Mic,
+    Voice,
+}
+
+/// An audio source kept as PCM in the buffer (see tracks.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Src {
+    System = 0,
+    Mic = 1,
+    Voice = 2,
 }
 
 #[derive(Clone)]
@@ -45,18 +54,22 @@ pub struct AudioFormat {
     pub user_data: Vec<u8>,
 }
 
+/// One source's PCM (interleaved stereo i16), first frame index = start.
+#[derive(Default)]
+struct Ring {
+    start: i64,
+    samples: VecDeque<i16>,
+}
+
 #[derive(Default)]
 struct Inner {
+    /// Video packets only: audio is kept as PCM and encoded when a clip is saved.
     packets: VecDeque<Packet>,
     video: Option<VideoFormat>,
-    mix: Option<AudioFormat>,
-    sys_audio: Option<AudioFormat>,
-    mic: Option<AudioFormat>,
     bytes: usize,
-    /// The mixed track as f32 stereo PCM (about 12 MB), so a saved clip can be
-    /// loudness-normalized without decoding AAC. First frame index = pcm_start.
-    pcm: VecDeque<f32>,
-    pcm_start: i64,
+    /// System audio, mic and voice chat as 16-bit stereo PCM (192 KB/s each), so a
+    /// saved clip can get its tracks mixed, cleaned up and normalized.
+    pcm: [Ring; 3],
 }
 
 #[derive(Default)]
@@ -66,13 +79,9 @@ pub struct ReplayBuffer {
 
 pub struct Snapshot {
     pub packets: Vec<Packet>,
-    /// Mixed PCM (interleaved stereo f32) starting at absolute frame `pcm_start`.
-    pub pcm: Vec<f32>,
-    pub pcm_start: i64,
+    /// Each source's PCM, in Src order.
+    pub pcm: [crate::tracks::Pcm; 3],
     pub video: Option<VideoFormat>,
-    pub mix: Option<AudioFormat>,
-    pub sys_audio: Option<AudioFormat>,
-    pub mic: Option<AudioFormat>,
 }
 
 impl ReplayBuffer {
@@ -82,16 +91,6 @@ impl ReplayBuffer {
 
     pub fn set_video_format(&self, f: VideoFormat) {
         self.inner.lock().unwrap().video = Some(f);
-    }
-
-    pub fn set_audio_format(&self, track: Track, f: AudioFormat) {
-        let mut g = self.inner.lock().unwrap();
-        match track {
-            Track::Mix => g.mix = Some(f),
-            Track::SystemAudio => g.sys_audio = Some(f),
-            Track::Mic => g.mic = Some(f),
-            Track::Video => {}
-        }
     }
 
     pub fn push(&self, p: Packet) {
@@ -115,39 +114,34 @@ impl ReplayBuffer {
         }
     }
 
-    /// Append mixed PCM that starts at absolute frame `first`.
-    pub fn push_pcm(&self, first: i64, pcm: &[f32]) {
+    /// Append a source's PCM (interleaved stereo i16) that starts at absolute frame `first`.
+    pub fn push_pcm(&self, src: Src, first: i64, pcm: &[i16]) {
         const CH: usize = config::AUDIO_CHANNELS as usize;
         let mut g = self.inner.lock().unwrap();
-        let end = g.pcm_start + (g.pcm.len() / CH) as i64;
-        if g.pcm.is_empty() || first != end {
-            g.pcm.clear();
-            g.pcm_start = first;
+        let r = &mut g.pcm[src as usize];
+        let end = r.start + (r.samples.len() / CH) as i64;
+        if r.samples.is_empty() || first != end {
+            r.samples.clear();
+            r.start = first;
         }
-        g.pcm.extend(pcm.iter().copied());
+        r.samples.extend(pcm.iter().copied());
         let keep = (crate::user_settings::clip_seconds() + 3) as usize * config::AUDIO_RATE as usize * CH;
-        if g.pcm.len() > keep {
-            let drop = (g.pcm.len() - keep) / CH * CH;
-            g.pcm.drain(..drop);
-            g.pcm_start += (drop / CH) as i64;
+        if r.samples.len() > keep {
+            let drop = (r.samples.len() - keep) / CH * CH;
+            r.samples.drain(..drop);
+            r.start += (drop / CH) as i64;
         }
     }
 
     pub fn memory_bytes(&self) -> usize {
-        self.inner.lock().unwrap().bytes
+        let g = self.inner.lock().unwrap();
+        g.bytes + g.pcm.iter().map(|r| r.samples.len() * 2).sum::<usize>()
     }
 
     pub fn snapshot(&self) -> Snapshot {
         let g = self.inner.lock().unwrap();
-        Snapshot {
-            packets: g.packets.iter().cloned().collect(),
-            pcm: g.pcm.iter().copied().collect(),
-            pcm_start: g.pcm_start,
-            video: g.video.clone(),
-            mix: g.mix.clone(),
-            sys_audio: g.sys_audio.clone(),
-            mic: g.mic.clone(),
-        }
+        let pcm = |i: usize| crate::tracks::Pcm { start: g.pcm[i].start, samples: g.pcm[i].samples.iter().copied().collect() };
+        Snapshot { packets: g.packets.iter().cloned().collect(), pcm: [pcm(0), pcm(1), pcm(2)], video: g.video.clone() }
     }
 }
 
@@ -233,7 +227,7 @@ mod tests {
             let t = i as f64 / 60.0;
             buf.push(pkt(Track::Video, t, i % 60 == 0));
             if i % 2 == 0 {
-                buf.push(pkt(Track::SystemAudio, t, true));
+                buf.push(pkt(Track::System, t, true));
             }
         }
         let s = buf.snapshot();

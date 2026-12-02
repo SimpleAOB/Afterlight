@@ -115,11 +115,23 @@ pub struct UserSettings {
     /// Exe names left out of the clips' system audio. Separate from Share's list.
     #[serde(default)]
     pub exclude_apps: Vec<String>,
+    /// Voice chat (Discord etc., see tracks.rs) volume in percent.
+    #[serde(default = "pct100")]
+    pub voice_volume: f32,
+    /// The mic is part of the clip's main (mixed) track. It always has its own track too.
+    #[serde(default = "yes")]
+    pub mic_in_mix: bool,
+    /// Voice chat is part of the clip's main (mixed) track.
+    #[serde(default = "yes")]
+    pub voice_in_mix: bool,
+    /// Remove background noise from the mic when a clip is saved.
+    #[serde(default)]
+    pub mic_denoise: bool,
 }
 
 impl Default for UserSettings {
     fn default() -> Self {
-        UserSettings { system_volume: 100.0, mic_volume: 100.0, normalize: true, target_lufs: -14.0, hotkey: Hotkey::default(), clip_seconds: 30, exclude_apps: Vec::new() }
+        serde_json::from_str("{}").unwrap()
     }
 }
 
@@ -134,6 +146,7 @@ impl UserSettings {
         let mut s: UserSettings = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         s.system_volume = s.system_volume.clamp(0.0, MAX_VOLUME);
         s.mic_volume = s.mic_volume.clamp(0.0, MAX_VOLUME);
+        s.voice_volume = s.voice_volume.clamp(0.0, MAX_VOLUME);
         s.target_lufs = s.target_lufs.clamp(-30.0, -6.0);
         s.clip_seconds = s.clip_seconds.clamp(MIN_CLIP_SECONDS, MAX_CLIP_SECONDS);
         s.exclude_apps = crate::share::settings::clean_apps(&s.exclude_apps);
@@ -147,12 +160,14 @@ impl UserSettings {
 static CURRENT: RwLock<Option<UserSettings>> = RwLock::new(None);
 static GAIN_SYS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static GAIN_MIC: AtomicU32 = AtomicU32::new(0x3f80_0000);
+static GAIN_VOICE: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static CLIP_SECS: AtomicU32 = AtomicU32::new(30);
 
 /// Make `s` the live settings (volumes take effect on the next audio packet).
 pub fn apply(s: UserSettings) {
     GAIN_SYS.store((s.system_volume / 100.0).to_bits(), Ordering::Relaxed);
     GAIN_MIC.store((s.mic_volume / 100.0).to_bits(), Ordering::Relaxed);
+    GAIN_VOICE.store((s.voice_volume / 100.0).to_bits(), Ordering::Relaxed);
     CLIP_SECS.store(s.clip_seconds.clamp(MIN_CLIP_SECONDS, MAX_CLIP_SECONDS), Ordering::Relaxed);
     *CURRENT.write().unwrap() = Some(s);
 }
@@ -167,9 +182,15 @@ pub fn clip_seconds() -> i64 {
     CLIP_SECS.load(Ordering::Relaxed) as i64
 }
 
-/// Linear gain for a mixer source: 0 = system audio, 1 = mic.
-pub fn gain(src: usize) -> f32 {
-    f32::from_bits(if src == 0 { GAIN_SYS.load(Ordering::Relaxed) } else { GAIN_MIC.load(Ordering::Relaxed) })
+/// Linear gain for an audio source.
+pub fn gain(src: crate::replay::Src) -> f32 {
+    use crate::replay::Src;
+    let a = match src {
+        Src::System => &GAIN_SYS,
+        Src::Mic => &GAIN_MIC,
+        Src::Voice => &GAIN_VOICE,
+    };
+    f32::from_bits(a.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
@@ -192,5 +213,7 @@ mod tests {
         assert_eq!(s.hotkey, Hotkey::default());
         assert_eq!(s.clip_seconds, 30);
         assert!(s.exclude_apps.is_empty());
+        assert_eq!(s.voice_volume, 100.0);
+        assert!(s.mic_in_mix && s.voice_in_mix && !s.mic_denoise);
     }
 }

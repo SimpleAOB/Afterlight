@@ -20,6 +20,9 @@ pub struct Controls {
     pub want_keyframe: AtomicBool,
     /// Current video bitrate target; the encoder applies changes on the fly.
     pub bitrate_kbps: AtomicU32,
+    /// Auto quality: how high the per-viewer bandwidth estimators should probe
+    /// (0 = Auto off).
+    pub bwe_desired_kbps: AtomicU32,
     /// Encoder stats for the UI.
     pub frames_encoded: AtomicU64,
     pub frames_dropped: AtomicU64,

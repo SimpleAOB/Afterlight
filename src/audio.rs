@@ -1,6 +1,7 @@
-//! Audio capture: one thread per source (system loopback, microphone).
-//! WASAPI shared mode, with Windows converting to 48 kHz stereo 16-bit for us.
-//! PCM is AAC-encoded right away, so only small packets reach the buffer.
+//! Audio capture: one thread per source (system loopback, mic, voice
+//! chat). WASAPI shared mode, with Windows converting to 48 kHz stereo 16-bit
+//! for us. The PCM goes into the replay buffer as is; a clip's AAC tracks are
+//! made when it is saved (clip_writer.rs, tracks.rs).
 //!
 //! Timing: every packet is placed on the shared QPC clock. Gaps (loopback
 //! sends nothing while the PC is silent, or the device was unplugged) are
@@ -9,6 +10,9 @@
 //! System audio can leave apps out (UserSettings::exclude_apps): then it uses
 //! process loopback (proc_loopback.rs), switching plans on the fly as left-out
 //! apps start or quit. With nothing left out it's a plain device loopback.
+//! Voice chat apps (tracks::VOICE_APPS) are always left out of the system
+//! source and captured on their own (process loopback, include mode) as the
+//! voice chat source.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,31 +28,8 @@ use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMm
 use crate::clock::{now_hns, HNS_PER_SEC};
 use crate::config::{AAC_BYTES_PER_SEC, AUDIO_CHANNELS, AUDIO_RATE};
 use crate::mf::{self, Output};
-use crate::mixer::Mixer;
 use crate::proc_loopback::{self, Plan, Procs};
-use crate::replay::{AudioFormat, Packet, ReplayBuffer, Track};
-
-pub struct MixTrack { mixer: Mixer, enc: AacEncoder, out: Vec<(Arc<[u8]>, i64, i64)> }
-// The AAC MFT is only used under the Mutex wrapping MixTrack.
-unsafe impl Send for MixTrack {}
-impl MixTrack {
-    pub fn new(buf: &ReplayBuffer) -> Option<Arc<std::sync::Mutex<MixTrack>>> {
-        match AacEncoder::new() {
-            Ok((enc, fmt)) => { buf.set_audio_format(Track::Mix, fmt); Some(Arc::new(std::sync::Mutex::new(MixTrack { mixer: Mixer::new(), enc, out: Vec::new() }))) }
-            Err(e) => { crate::log!("Mix track disabled, AAC encoder unavailable: {e}"); None }
-        }
-    }
-    fn push(&mut self, src: usize, start_frame: i64, pcm: &[u8], buf: &ReplayBuffer) {
-        let Some((first, mixed)) = self.mixer.push(src, start_frame, pcm) else { return };
-        // Keep the unclipped mix so a saved clip can be normalized and limited.
-        buf.push_pcm(first, &mixed);
-        let pcm16: Vec<u8> = mixed.iter().flat_map(|&x| crate::loudness::soft_clip_i16(x).to_le_bytes()).collect();
-        let pts = first * HNS_PER_SEC / AUDIO_RATE as i64;
-        if let Err(e) = self.enc.encode(&pcm16, pts, &mut self.out) { crate::log!("Mix encode failed: {e}"); self.out.clear(); return; }
-        flush(Track::Mix, buf, &mut self.out);
-    }
-}
-pub type SharedMix = Option<Arc<std::sync::Mutex<MixTrack>>>;
+use crate::replay::{AudioFormat, ReplayBuffer, Src};
 
 const FRAME_BYTES: usize = AUDIO_CHANNELS as usize * 2;
 const AAC_FRAME: usize = 1024; // samples per channel per AAC frame
@@ -187,89 +168,65 @@ impl Timeline {
             self.pending.extend_from_slice(pcm);
         }
     }
-    fn drain_chunks(&mut self, enc: &mut AacEncoder, out: &mut Vec<(Arc<[u8]>, i64, i64)>, mix: Option<(&SharedMix, usize, &ReplayBuffer)>) -> Result<()> {
-        let chunk = AAC_FRAME * FRAME_BYTES;
-        let full = self.pending.len() / chunk * chunk;
+    /// Hand the PCM so far to the replay buffer.
+    fn drain(&mut self, src: Src, buf: &ReplayBuffer) {
+        let full = self.pending.len() / FRAME_BYTES * FRAME_BYTES;
         if full == 0 {
-            return Ok(());
+            return;
         }
-        let pts = self.origin + self.written * HNS_PER_SEC / AUDIO_RATE as i64;
-        // The separate system/mic tracks get their volume here; the mixer
-        // applies it itself (in f32, without clipping) for the mixed track.
-        let gain = mix.as_ref().map(|m| crate::user_settings::gain(m.1)).unwrap_or(1.0);
-        if (gain - 1.0).abs() > 1e-3 {
-            let scaled: Vec<u8> = self.pending[..full]
-                .chunks_exact(2)
-                .flat_map(|b| crate::loudness::soft_clip_i16(i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0 * gain).to_le_bytes())
-                .collect();
-            enc.encode(&scaled, pts, out)?;
-        } else {
-            enc.encode(&self.pending[..full], pts, out)?;
-        }
-        if let Some((Some(m), src, buf)) = mix {
-            m.lock().unwrap().push(src, self.origin_frame + self.written, &self.pending[..full], buf);
-        }
+        let samples: Vec<i16> = self.pending[..full].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        buf.push_pcm(src, self.origin_frame + self.written, &samples);
         self.written += (full / FRAME_BYTES) as i64;
         self.pending.drain(..full);
-        Ok(())
     }
 }
 
-pub fn run(track: Track, buf: Arc<ReplayBuffer>, stop: Arc<AtomicBool>, mix: SharedMix) {
+pub fn run(src: Src, buf: Arc<ReplayBuffer>, stop: Arc<AtomicBool>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut task_idx = 0u32;
     let mmcss = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Audio"), &mut task_idx).ok() };
-
-    let (mut enc, fmt) = match AacEncoder::new() {
-        Ok(v) => v,
-        Err(e) => {
-            crate::log!("{track:?}: AAC encoder unavailable: {e}");
-            return;
-        }
-    };
-    buf.set_audio_format(track, fmt);
     let mut tl = Timeline::starting_now();
-    let src = if track == Track::SystemAudio { 0 } else { 1 };
-    let mut out = Vec::new();
+    if src == Src::Voice {
+        voice_loop(&buf, &stop, &mut tl);
+    } else {
+        device_loop(src, &buf, &stop, &mut tl);
+    }
+    if let Some(h) = mmcss {
+        unsafe { let _ = AvRevertMmThreadCharacteristics(h); }
+    }
+}
 
+fn device_loop(src: Src, buf: &ReplayBuffer, stop: &AtomicBool, tl: &mut Timeline) {
     let mut said: Option<Vec<String>> = None;
     while !stop.load(Ordering::Relaxed) {
         // Apps left out of system audio; read again on every (re)start, so a
         // settings change only needs the session to end.
-        let exclude = if track == Track::SystemAudio { exclude_now() } else { Vec::new() };
-        if track == Track::SystemAudio && said.as_ref() != Some(&exclude) {
-            if !exclude.is_empty() {
-                crate::log!("{track:?}: leaving out {}", exclude.join(", "));
+        let exclude = if src == Src::System { system_exclude() } else { Vec::new() };
+        if src == Src::System && said.as_ref() != Some(&exclude) {
+            let user = user_exclude();
+            if !user.is_empty() {
+                crate::log!("{src:?}: leaving out {}", user.join(", "));
             } else if said.is_some() {
-                crate::log!("{track:?}: no apps left out");
+                crate::log!("{src:?}: no apps left out");
             }
             said = Some(exclude.clone());
         }
-        match capture_session(track, &buf, &stop, &mut enc, &mut tl, &mut out, (&mix, src), &exclude) {
+        match capture_session(src, buf, stop, tl, &exclude) {
             // Default device changed: switch to the new one right away.
             Ok(true) => continue,
             Ok(false) => {}
-            Err(e) => crate::log!("{track:?}: capture stopped ({e}); retrying in 2 s"),
+            Err(e) => crate::log!("{src:?}: capture stopped ({e}); retrying in 2 s"),
         }
-        // Device missing or changed: keep the track alive with silence and retry.
+        // Device missing or changed: keep the source alive with silence and retry.
         for _ in 0..20 {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
-            let behind = now_hns() - HNS_PER_SEC / 10 - tl.next_pts();
-            if behind > 0 {
-                tl.push_silence(Timeline::frames_for(behind));
-            }
-            if tl.drain_chunks(&mut enc, &mut out, Some((&mix, src, &buf))).is_ok() {
-                flush(track, &buf, &mut out);
-            }
+            pad_and_flush(src, buf, tl);
         }
-    }
-    if let Some(h) = mmcss {
-        unsafe { let _ = AvRevertMmThreadCharacteristics(h); }
     }
 }
 
@@ -290,33 +247,18 @@ fn friendly_name(d: &IMMDevice) -> String {
     }
 }
 
-fn flush(track: Track, buf: &ReplayBuffer, out: &mut Vec<(Arc<[u8]>, i64, i64)>) {
-    for (data, pts, dur) in out.drain(..) {
-        buf.push(Packet { track, data, pts, dur, key: true });
-    }
-}
-
-fn capture_session(
-    track: Track,
-    buf: &ReplayBuffer,
-    stop: &AtomicBool,
-    enc: &mut AacEncoder,
-    tl: &mut Timeline,
-    out: &mut Vec<(Arc<[u8]>, i64, i64)>,
-    mix: (&SharedMix, usize),
-    exclude: &[String],
-) -> Result<bool> {
+fn capture_session(src: Src, buf: &ReplayBuffer, stop: &AtomicBool, tl: &mut Timeline, exclude: &[String]) -> Result<bool> {
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         if !exclude.is_empty() {
             let procs = Procs::snapshot();
             let plan = proc_loopback::plan(exclude, &procs);
             if plan != Plan::Device {
-                return app_session(&devices, procs, plan, exclude, buf, stop, enc, tl, out, mix);
+                return app_session(&devices, procs, plan, exclude, buf, stop, tl);
             }
         }
-        let (flow, loopback) = match track {
-            Track::SystemAudio => (eRender, true),
+        let (flow, loopback) = match src {
+            Src::System => (eRender, true),
             _ => (eCapture, false),
         };
         let device = devices.GetDefaultAudioEndpoint(flow, eConsole)?;
@@ -332,7 +274,7 @@ fn capture_session(
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &wf, None)?;
         let cap: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
-        crate::log!("{track:?}: capture started on {}", friendly_name(&device));
+        crate::log!("{src:?}: capture started on {}", friendly_name(&device));
 
         let mut last_check = now_hns();
         let result = (|| -> Result<bool> {
@@ -342,15 +284,15 @@ fn capture_session(
                     last_check = now_hns();
                     let current = devices.GetDefaultAudioEndpoint(flow, eConsole).ok().map(|d| endpoint_id(&d));
                     if current.is_some() && current != Some(device_id.clone()) {
-                        crate::log!("{track:?}: default device changed, switching");
+                        crate::log!("{src:?}: default device changed, switching");
                         return Ok(true);
                     }
-                    if track == Track::SystemAudio {
-                        if exclude_now() != exclude {
+                    if src == Src::System {
+                        if system_exclude() != exclude {
                             return Ok(true);
                         }
                         if !exclude.is_empty() && proc_loopback::plan(exclude, &Procs::snapshot()) != Plan::Device {
-                            crate::log!("{track:?}: a left-out app started, switching");
+                            crate::log!("{src:?}: a left-out or voice chat app started, switching");
                             return Ok(true);
                         }
                     }
@@ -359,7 +301,7 @@ fn capture_session(
                     let t = t.unwrap_or_else(|| tl.next_pts());
                     tl.push_at(t, pcm)
                 })?;
-                pad_and_flush(track, buf, enc, tl, out, mix)?;
+                pad_and_flush(src, buf, tl);
             }
             Ok(false)
         })();
@@ -368,9 +310,20 @@ fn capture_session(
     }
 }
 
-/// The live exclude list, lowercase.
-fn exclude_now() -> Vec<String> {
+/// Apps the user left out of clips, lowercase.
+fn user_exclude() -> Vec<String> {
     crate::user_settings::current().exclude_apps.iter().map(|a| a.to_ascii_lowercase()).collect()
+}
+
+/// Everything the system source leaves out: the user's list plus voice chat apps.
+fn system_exclude() -> Vec<String> {
+    let mut v = user_exclude();
+    for a in crate::tracks::VOICE_APPS {
+        if !v.iter().any(|x| x == a) {
+            v.push(a.to_string());
+        }
+    }
+    v
 }
 
 /// Hands every captured packet to `f`, with its QPC time when WASAPI gave one.
@@ -400,15 +353,14 @@ fn read_packets(cap: &IAudioCaptureClient, mut f: impl FnMut(Option<i64>, &[u8])
 }
 
 /// Loopback delivers nothing while the PC is silent: pad with silence,
-/// staying 100 ms behind real time so late packets still fit. Then encode.
-fn pad_and_flush(track: Track, buf: &ReplayBuffer, enc: &mut AacEncoder, tl: &mut Timeline, out: &mut Vec<(Arc<[u8]>, i64, i64)>, mix: (&SharedMix, usize)) -> Result<()> {
+/// staying 100 ms behind real time so late packets still fit. Then hand the
+/// PCM to the buffer.
+fn pad_and_flush(src: Src, buf: &ReplayBuffer, tl: &mut Timeline) {
     let behind = now_hns() - HNS_PER_SEC / 10 - tl.next_pts();
     if behind > 0 {
         tl.push_silence(Timeline::frames_for(behind));
     }
-    tl.drain_chunks(enc, out, Some((mix.0, mix.1, buf)))?;
-    flush(track, buf, out);
-    Ok(())
+    tl.drain(src, buf);
 }
 
 fn wave_format() -> WAVEFORMATEX {
@@ -437,59 +389,107 @@ struct AppSource {
     queue: VecDeque<i16>,
 }
 
+/// Several apps captured one by one and mixed onto a timeline.
+#[derive(Default)]
+struct AppMix {
+    sources: HashMap<u32, AppSource>,
+    failed: HashSet<u32>,
+    pcm: Vec<u8>,
+}
+
+impl AppMix {
+    /// Open apps in `want` that aren't open yet, drop ones that are gone.
+    fn sync(&mut self, want: &[u32], procs: &Procs, src: Src) {
+        self.sources.retain(|pid, _| want.contains(pid));
+        self.failed.retain(|pid| want.contains(pid));
+        for &pid in want {
+            if self.sources.contains_key(&pid) || self.failed.contains(&pid) {
+                continue;
+            }
+            let name = procs.name(pid).unwrap_or("?");
+            match proc_loopback::open(pid, true, &wave_format(), 2_000_000) {
+                Ok(stream) => {
+                    crate::log!("{src:?}: adding {name} (pid {pid})");
+                    self.sources.insert(pid, AppSource { stream, queue: VecDeque::new() });
+                }
+                Err(e) => {
+                    crate::log!("{src:?}: couldn't capture {name} (pid {pid}): {e}");
+                    self.failed.insert(pid);
+                }
+            }
+        }
+    }
+
+    /// Queue each app, then mix up to (real time - MIX_DELAY) onto the timeline.
+    fn mix_into(&mut self, tl: &mut Timeline) {
+        let max = MIX_MAX_FRAMES * AUDIO_CHANNELS as usize;
+        self.sources.retain(|_, s| {
+            let q = &mut s.queue;
+            let ok = read_packets(&s.stream.cap, |_, data| q.extend(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])))).is_ok();
+            if q.len() > max {
+                let extra = q.len() - max;
+                q.drain(..extra);
+            }
+            ok // false: the app quit; sync opens it again if it's back
+        });
+        let start = tl.next_pts();
+        let n = Timeline::frames_for(now_hns() - MIX_DELAY_HNS - start);
+        if n <= 0 {
+            return;
+        }
+        let samples = n as usize * AUDIO_CHANNELS as usize;
+        let mut acc = vec![0i32; samples];
+        for s in self.sources.values_mut() {
+            let take = samples.min(s.queue.len());
+            for (o, x) in acc.iter_mut().zip(s.queue.drain(..take)) {
+                *o += x as i32;
+            }
+        }
+        self.pcm.clear();
+        self.pcm.extend(acc.iter().flat_map(|&x| (x.clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes()));
+        tl.push_at(start, &self.pcm);
+    }
+}
+
 /// System audio with apps left out (process loopback). Ok(true) = the plan
 /// or the settings changed: start again.
-#[allow(clippy::too_many_arguments)]
-fn app_session(
-    devices: &IMMDeviceEnumerator,
-    procs: Procs,
-    plan: Plan,
-    exclude: &[String],
-    buf: &ReplayBuffer,
-    stop: &AtomicBool,
-    enc: &mut AacEncoder,
-    tl: &mut Timeline,
-    out: &mut Vec<(Arc<[u8]>, i64, i64)>,
-    mix: (&SharedMix, usize),
-) -> Result<bool> {
-    let track = Track::SystemAudio;
+fn app_session(devices: &IMMDeviceEnumerator, procs: Procs, plan: Plan, exclude: &[String], buf: &ReplayBuffer, stop: &AtomicBool, tl: &mut Timeline) -> Result<bool> {
+    let src = Src::System;
     let mut single: Option<proc_loopback::ProcStream> = None;
-    let mut sources: HashMap<u32, AppSource> = HashMap::new();
-    let mut failed: HashSet<u32> = HashSet::new();
+    let mut apps = AppMix::default();
     match plan {
         Plan::Exclude(pid) => {
             let name = procs.name(pid).unwrap_or("?").to_string();
             // Never fall back to a plain loopback: that would record the app.
             let s = proc_loopback::open(pid, false, &wave_format(), 2_000_000).inspect_err(|e| {
-                crate::log!("{track:?}: couldn't leave out {name} ({e}); no system audio");
+                crate::log!("{src:?}: couldn't leave out {name} ({e}); no system audio");
             })?;
-            crate::log!("{track:?}: everything except {name} (pid {pid})");
+            crate::log!("{src:?}: everything except {name} (pid {pid})");
             single = Some(s);
         }
         Plan::Include => {
-            crate::log!("{track:?}: several left-out apps running, mixing the others");
-            sync_apps(devices, &procs, exclude, &mut sources, &mut failed);
+            crate::log!("{src:?}: several left-out apps running, mixing the others");
+            apps.sync(&proc_loopback::include_pids(devices, &procs, exclude), &procs, src);
         }
         Plan::Device => return Ok(true),
     }
     drop(procs);
 
     let mut last_check = now_hns();
-    let mut pcm: Vec<u8> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
         if now_hns() - last_check > APP_CHECK_HNS {
             last_check = now_hns();
-            if exclude_now() != exclude {
+            if system_exclude() != exclude {
                 return Ok(true);
             }
             let procs = Procs::snapshot();
             if proc_loopback::plan(exclude, &procs) != plan {
-                crate::log!("{track:?}: left-out apps started or quit, switching");
+                crate::log!("{src:?}: left-out or voice chat apps started or quit, switching");
                 return Ok(true);
             }
             if plan == Plan::Include {
-                sync_apps(devices, &procs, exclude, &mut sources, &mut failed);
+                apps.sync(&proc_loopback::include_pids(devices, &procs, exclude), &procs, src);
             }
         }
 
@@ -500,57 +500,37 @@ fn app_session(
                 tl.push_at(t, data)
             })?;
         } else {
-            // Queue each app, then mix up to (real time - MIX_DELAY) onto the timeline.
-            let max = MIX_MAX_FRAMES * AUDIO_CHANNELS as usize;
-            sources.retain(|_, s| {
-                let q = &mut s.queue;
-                let ok = read_packets(&s.stream.cap, |_, data| q.extend(data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])))).is_ok();
-                if q.len() > max {
-                    let extra = q.len() - max;
-                    q.drain(..extra);
-                }
-                ok // false: the app quit; sync_apps opens it again if it's back
-            });
-            let start = tl.next_pts();
-            let n = Timeline::frames_for(now_hns() - MIX_DELAY_HNS - start);
-            if n > 0 {
-                let samples = n as usize * AUDIO_CHANNELS as usize;
-                let mut acc = vec![0i32; samples];
-                for s in sources.values_mut() {
-                    let take = samples.min(s.queue.len());
-                    for (o, x) in acc.iter_mut().zip(s.queue.drain(..take)) {
-                        *o += x as i32;
-                    }
-                }
-                pcm.clear();
-                pcm.extend(acc.iter().flat_map(|&x| (x.clamp(i16::MIN as i32, i16::MAX as i32) as i16).to_le_bytes()));
-                tl.push_at(start, &pcm);
-            }
+            apps.mix_into(tl);
         }
-        pad_and_flush(track, buf, enc, tl, out, mix)?;
+        pad_and_flush(src, buf, tl);
     }
     Ok(false)
 }
 
-/// Mixing mode: open apps that started playing, drop ones that are gone.
-fn sync_apps(devices: &IMMDeviceEnumerator, procs: &Procs, exclude: &[String], sources: &mut HashMap<u32, AppSource>, failed: &mut HashSet<u32>) {
-    let want = proc_loopback::include_pids(devices, procs, exclude);
-    sources.retain(|pid, _| want.contains(pid));
-    for pid in want {
-        if sources.contains_key(&pid) || failed.contains(&pid) {
-            continue;
-        }
-        let name = procs.name(pid).unwrap_or("?");
-        match proc_loopback::open(pid, true, &wave_format(), 2_000_000) {
-            Ok(stream) => {
-                crate::log!("SystemAudio: adding {name} (pid {pid})");
-                sources.insert(pid, AppSource { stream, queue: VecDeque::new() });
+/// The voice chat source: every running voice chat app (tracks::VOICE_APPS)
+/// that the user didn't leave out, each captured with its child processes.
+/// Silence while none is running.
+fn voice_loop(buf: &ReplayBuffer, stop: &AtomicBool, tl: &mut Timeline) {
+    let src = Src::Voice;
+    let apps_list: Vec<String> = crate::tracks::VOICE_APPS.iter().map(|a| a.to_string()).collect();
+    let mut apps = AppMix::default();
+    let mut last_check = 0i64;
+    let mut had: Vec<u32> = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(10));
+        if now_hns() - last_check > APP_CHECK_HNS {
+            last_check = now_hns();
+            let procs = Procs::snapshot();
+            let user = user_exclude();
+            let want: Vec<u32> = procs.roots(&apps_list).into_iter().filter(|&p| !procs.left_out(p, &user)).collect();
+            if want.is_empty() && !had.is_empty() {
+                crate::log!("{src:?}: no voice chat app running");
             }
-            Err(e) => {
-                crate::log!("SystemAudio: couldn't capture {name} (pid {pid}): {e}");
-                failed.insert(pid);
-            }
+            apps.sync(&want, &procs, src);
+            had = want;
         }
+        apps.mix_into(tl);
+        pad_and_flush(src, buf, tl);
     }
 }
 

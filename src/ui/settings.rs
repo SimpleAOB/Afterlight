@@ -148,7 +148,8 @@ pub fn notify_recorder() -> bool {
 pub fn buffer_mb_per_sec() -> f64 {
     let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let bits = (w.max(1) as f64 * h.max(1) as f64 * 60.0 * 0.12).clamp(8e6, 60e6);
-    bits / 8.0 / 1_048_576.0 + 48_000.0 * 2.0 * 4.0 / 1_048_576.0
+    // Video, plus game, mic and voice chat kept as 16-bit stereo PCM.
+    bits / 8.0 / 1_048_576.0 + 3.0 * 48_000.0 * 2.0 * 2.0 / 1_048_576.0
 }
 
 // ---- start with Windows (HKCU\...\Run), same value the recorder uses ----

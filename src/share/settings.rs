@@ -21,6 +21,14 @@ pub struct Settings {
     /// Room password. It goes in the link, so anyone with the link can watch.
     pub password: String,
 
+    /// Auto quality: resolution, frame rate and bitrate are picked while live
+    /// from the viewers' connections (share/auto.rs).
+    /// When on, height/fps/bitrate_kbps below are only used for Custom.
+    pub auto: bool,
+    /// Auto uses at most this share (percent) of what the weakest viewer's
+    /// connection carries, leaving the rest for everything else.
+    pub auto_pct: u32,
+
     /// Output height in pixels; 0 = monitor's own resolution.
     pub height: u32,
     pub fps: u32,
@@ -53,6 +61,8 @@ impl Default for Settings {
             name: default_name(),
             room: random_room(),
             password: random_password(),
+            auto: true,
+            auto_pct: 80,
             height: 1080,
             fps: 60,
             bitrate_kbps: 8000,
@@ -139,6 +149,7 @@ impl Settings {
         self.audio_kbps = self.audio_kbps.clamp(32, 320);
         self.exclude_apps = clean_apps(&self.exclude_apps);
         self.max_viewers = self.max_viewers.clamp(1, 20);
+        self.auto_pct = self.auto_pct.clamp(50, 95);
     }
 
     /// The link viewers open. The password is after '#', so it is never sent

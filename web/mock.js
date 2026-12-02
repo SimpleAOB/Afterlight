@@ -95,11 +95,11 @@
   const GAMES = [
     { raw: 'Counter-Strike 2', count: 14, pal: 4, poster: true },
     { raw: 'Apex Legends', count: 9, pal: 2, poster: true },
-    { raw: 'VALORANT', count: 7, pal: 0, poster: true },
+    { raw: 'Helldivers 2', count: 7, pal: 0, poster: true },
     { raw: 'Rocket League', count: 5, pal: 5, poster: true },
     { raw: 'Deep Rock Galactic', count: 4, pal: 3, poster: true },
     { raw: 'Elden Ring', count: 3, pal: 1, poster: true },
-    { raw: 'Hollow Drift', count: 2, pal: 1, poster: false },
+    { raw: "Baldur's Gate 3", count: 2, pal: 1, poster: true },
     { raw: '', count: 2, pal: 5, poster: false },
   ];
 
@@ -134,7 +134,10 @@
       duration, width: uhd ? 3840 : 1920, height: uhd ? 2160 : 1080, fps: 60,
       croppedFrom: cropped ? 'Clip_x.mp4' : null,
       av1: n > 2,
+      audio: n % 4 === 3 ? null : { mic: n % 5 !== 1, voice: true },
+      modified: 1700000000000 + n,
       favorite: n === 2 || n === 9,
+      title: n === 0 ? 'ahri pentakill' : null,
       thumb: thumb(1000 + n * 7, PALETTES[(g.pal + n) % PALETTES.length], g.raw !== '' && gi !== 3 && gi !== 4),
     });
   });
@@ -151,8 +154,25 @@
   });
   lib.games.sort((a, b) => (a.raw === '') - (b.raw === '') || b.latest.localeCompare(a.latest));
 
+  // Real game art for screenshots, if web/mock-art/art.json exists (not in git; see
+  // docs/screenshots/fetch-art.mjs): { "<game>": { poster: "x.jpg", shots: ["1.jpg", ...] } }.
+  let art = {};
+  const artReady = fetch('mock-art/art.json').then(r => (r.ok ? r.json() : {})).catch(() => ({})).then(a => {
+    art = a || {};
+    const url = f => `mock-art/${f}`;
+    lib.games.forEach(g => { if (art[g.raw]?.poster) g.poster = url(art[g.raw].poster); });
+    const seen = {};
+    lib.clips.forEach(c => {
+      const shots = art[c.gameRaw]?.shots;
+      if (!shots?.length) return;
+      const i = (seen[c.gameRaw] = (seen[c.gameRaw] ?? -1) + 1);
+      c.thumb = url(shots[i % shots.length]);
+    });
+  });
+  const shotsOf = c => (art[c.gameRaw]?.shots || []).map(f => `mock-art/${f}`);
+
   const settings = {
-    system_volume: 100, mic_volume: 160, normalize: true, target_lufs: -14,
+    system_volume: 100, mic_volume: 160, voice_volume: 100, mic_in_mix: true, voice_in_mix: true, mic_denoise: false, normalize: true, target_lufs: -14,
     hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, clips_after_game: true, discord: false, discord_clip_count: true, autostart: true, steamgriddb_key: '',
     recorder_running: true, buffer_mb_per_sec: 7.8, storage_limit_gb: 0,
     exclude_apps: [], audio_apps: ['chrome.exe', 'Discord.exe', 'Spotify.exe', 'cs2.exe'],
@@ -165,6 +185,7 @@
       server: 'https://afterlight.simpleaob.com', owner: '', name: 'simpleaob', room: 'k3m9qz', password: 'k7Qm2xPa9fTe',
       height: 1080, fps: 60, bitrate_kbps: 8000, quality: 0, keyframe_secs: 0, audio: true, audio_kbps: 128, exclude_apps: ['Discord.exe'],
       monitor: 0, max_viewers: 10, udp_port: 0, link_preview: false,
+      auto: true, auto_pct: 80,
     },
   };
   function shareState() {
@@ -175,27 +196,29 @@
       status: f.live ? {
         state: 'live', message: '', udp_port: 52811, public_addr: '203.0.113.24:52811',
         viewers: [
-          { id: 'v1', name: 'Sam', state: 'watching', route: 'direct', kbps: 8120, rtt_ms: 24, loss_pct: 0 },
+          { id: 'v1', name: 'Sam', state: 'watching', route: 'direct', kbps: 17920, rtt_ms: 24, loss_pct: 0 },
           { id: 'v2', name: 'Alex', state: 'watching', route: 'direct', kbps: 7980, rtt_ms: 61, loss_pct: 1.2 },
           { id: 'v3', name: 'Viewer', state: 'connecting', route: '', kbps: 0, rtt_ms: 0, loss_pct: 0 },
         ],
       } : null,
-      monitors: ['Display 1 (2560x1440), main', 'Display 2 (1920x1080)'],
+      monitors: ['Display 1 (3840x2160), main', 'Display 2 (2560x1440)', 'Display 3 (1920x1080)'],
       resolutions: [0, 1440, 1080, 900, 720, 540],
       audio_apps: ['chrome.exe', 'Discord.exe', 'Spotify.exe', 'cs2.exe'],
-      encoder: f.live ? { width: 1920, height: 1080, fps: 60, dropped: 0, kbps: 8040 } : null,
+      encoder: f.live ? { width: 2560, height: 1440, fps: 60, dropped: 0, kbps: 17900 } : null,
       error: null,
       uptime_secs: f.live ? Math.floor((Date.now() - f.t0) / 1000) : 0,
     };
   }
 
   window.MockApi = {
-    fileUrl: p => (p.startsWith('data:') ? p : ''),
+    fileUrl: p => (p.startsWith('data:') || p.startsWith('mock-art/') ? p : ''),
     async invoke(cmd, args) {
       switch (cmd) {
-        case 'list_library': return JSON.parse(JSON.stringify(lib));
+        case 'list_library': await artReady; return JSON.parse(JSON.stringify(lib));
         case 'get_settings': return { ...settings };
         case 'save_settings': Object.assign(settings, args.settings); return { notified: true };
+        case 'set_clip_title': { const c = lib.clips.find(x => x.path === args.path); if (c) c.title = args.title.trim() || null; return null; }
+        case 'set_clip_audio': { await new Promise(r => setTimeout(r, 500)); const c = lib.clips.find(x => x.path === args.path); if (c) c.audio = { mic: args.mic, voice: args.voice }; return null; }
         case 'set_favorite': { const c = lib.clips.find(x => x.path === args.path); if (c) c.favorite = args.on; return null; }
         case 'keyframes': return [...Array(30)].map((_, i) => i);
         case 'crop_clip': await new Promise(r => setTimeout(r, 400)); return { stem: args.replace ? lib.clips[0].stem : 'Clip_new_trim', path: args.path, duration: args.end - args.start };
@@ -212,18 +235,20 @@
           return { path: 'C:\\sized\\x.mp4', bytes: args.targetMb * 1e6 * 0.93, width: p.width, height: p.height, fps: p.fps, instant: false, original: false };
         }
         case 'initial_session': return location.hash === '#session' ? 'mock-session' : null;
-        case 'initial_view': return ['#settings', '#share', '#live'].includes(location.hash) ? (location.hash === '#settings' ? 'settings' : 'share') : 'clips';
+        case 'initial_view': return ['#settings', '#share', '#live', '#share-settings'].includes(location.hash) ? (location.hash.includes('settings') ? 'settings' : 'share') : 'clips';
         case 'share_state': return shareState();
         case 'share_save': share.settings = { ...args.settings }; return null;
         case 'share_go_live': share.live = true; share.t0 = Date.now(); return null;
         case 'share_stop': share.live = false; return null;
         case 'share_new_password': return Math.random().toString(36).slice(2, 14);
+        case 'share_monitor_thumbs': return [[0, 16 / 9], [3, 16 / 9], [5, 16 / 9]].map(([p, r], i) => ({ url: thumb(9000 + i * 7, PALETTES[p % PALETTES.length], true), w: 320, h: 180 }));
         default: return null;
       }
     },
     filmstrip(c, strip) {
       const g = lib.games.find(x => x.raw === c.gameRaw);
-      [...strip.children].forEach((el, i) => { el.style.backgroundImage = `url(${thumb(5000 + i * 13 + c.key.length, PALETTES[(i + 1) % PALETTES.length], true)})`; });
+      const shots = shotsOf(c);
+      [...strip.children].forEach((el, i) => { el.style.backgroundImage = `url(${shots.length ? shots[Math.floor(i / 4) % shots.length] : thumb(5000 + i * 13 + c.key.length, PALETTES[(i + 1) % PALETTES.length], true)})`; });
     },
     // Puts the page in a state for screenshots: index.html#clips, #menu, #player, #crop, #settings, #share, #live
     autostart(ui) {
@@ -235,6 +260,7 @@
         if (h === 'fit-done') ui.fit.go();
         return;
       }
+      if (h === 'share-settings') { window.openSettings('share'); return; }
       if (!h || ['games', 'settings', 'share', 'live', 'session'].includes(h)) return;
       ui.openGame(h === 'all' ? null : 'Counter-Strike 2');
       const first = ui.state.visible[1] || ui.state.visible[0];
@@ -255,7 +281,7 @@
       } else if (h === 'crop') {
         ui.openCrop(first.stem);
         const v = document.getElementById('crop-video');
-        v.poster = thumb(5000 + 4 * 13 + first.key.length, PALETTES[5 % PALETTES.length], true);
+        v.poster = first.thumb.startsWith('mock-art/') ? first.thumb : thumb(5000 + 4 * 13 + first.key.length, PALETTES[5 % PALETTES.length], true);
         setTimeout(() => { ui.crop.start = 6; ui.crop.end = 21.4; ui.crop.mockT = 13.2; ui.crop.draw(); }, 50);
       }
     },

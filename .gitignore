@@ -32,3 +32,6 @@ Desktop.ini
 .DS_Store
 
 # Cargo.lock is intentionally committed (these are applications).
+
+# Game art for UI screenshots (docs/screenshots/fetch-art.mjs)
+web/mock-art/

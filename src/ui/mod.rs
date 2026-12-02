@@ -103,12 +103,14 @@ pub fn run(args: &[String]) {
             commands::save_thumb,
             commands::keyframes,
             commands::crop_clip,
+            commands::set_clip_audio,
             commands::fit_preview,
             commands::fit_clip,
             commands::fit_cancel,
             commands::fit_copy_file,
             commands::fit_show,
             commands::rename_clip,
+            commands::set_clip_title,
             commands::delete_clip,
             commands::set_favorite,
             commands::copy_file,
@@ -129,6 +131,7 @@ pub fn run(args: &[String]) {
             commands::share_stop,
             commands::share_kick,
             commands::share_new_password,
+            commands::share_monitor_thumbs,
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

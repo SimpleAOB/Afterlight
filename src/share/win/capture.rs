@@ -14,7 +14,8 @@ use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::core::PCWSTR;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
@@ -23,6 +24,11 @@ const MONITORINFOF_PRIMARY: u32 = 1;
 pub struct Monitor {
     pub handle: HMONITOR,
     pub label: String,
+    /// Desktop rectangle (for previews).
+    pub rect: RECT,
+    /// Real resolution in pixels (not DPI-scaled).
+    pub width: u32,
+    pub height: u32,
 }
 
 /// Monitors with the primary one first, then in Windows' order.
@@ -45,18 +51,69 @@ pub fn monitors() -> Vec<Monitor> {
             let ok = GetMonitorInfoW(h, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool();
             let r = info.monitorInfo.rcMonitor;
             let primary = ok && info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
-            let label = format!(
-                "Display {} ({}x{}){}",
-                i + 1,
-                r.right - r.left,
-                r.bottom - r.top,
-                if primary { ", main" } else { "" }
-            );
-            (primary, Monitor { handle: h, label })
+            let (mut width, mut height) = ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32);
+            let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+            if EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() && mode.dmPelsWidth > 0 {
+                (width, height) = (mode.dmPelsWidth, mode.dmPelsHeight);
+            }
+            let label = format!("Display {} ({}x{}){}", i + 1, width, height, if primary { ", main" } else { "" });
+            (primary, Monitor { handle: h, label, rect: r, width, height })
         })
         .collect();
     out.sort_by_key(|(p, _)| !*p);
     out.into_iter().map(|(_, m)| m).collect()
+}
+
+/// A small picture of each monitor (same order as `monitors()`), as JPEG.
+/// GDI copy of the desktop: cheap, no capture border, good enough to tell
+/// screens apart. Exclusive-fullscreen games may show black.
+pub fn thumbnails(max_w: u32) -> Vec<Option<(Vec<u8>, u32, u32)>> {
+    let mons = monitors();
+    unsafe {
+        let screen = GetDC(None);
+        let out = mons.iter().map(|m| thumbnail(screen, m, max_w)).collect();
+        ReleaseDC(None, screen);
+        out
+    }
+}
+
+unsafe fn thumbnail(screen: HDC, m: &Monitor, max_w: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let (sw, sh) = (m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
+    if sw <= 0 || sh <= 0 {
+        return None;
+    }
+    let w = max_w.min(sw as u32).max(16);
+    let h = ((w as u64 * sh as u64 / sw as u64) as u32).max(9);
+    let dc = CreateCompatibleDC(Some(screen));
+    let bmp = CreateCompatibleBitmap(screen, w as i32, h as i32);
+    let old = SelectObject(dc, bmp.into());
+    SetStretchBltMode(dc, HALFTONE);
+    let _ = SetBrushOrgEx(dc, 0, 0, None);
+    let ok = StretchBlt(dc, 0, 0, w as i32, h as i32, Some(screen), m.rect.left, m.rect.top, sw, sh, SRCCOPY).as_bool();
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    SelectObject(dc, old);
+    let lines = if ok { GetDIBits(dc, bmp, 0, h, Some(px.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS) } else { 0 };
+    let _ = DeleteObject(bmp.into());
+    let _ = DeleteDC(dc);
+    if lines == 0 {
+        return None;
+    }
+    for p in px.chunks_exact_mut(4) {
+        p[3] = 255;
+    }
+    super::snapshot::encode_jpeg(&px, w, h).ok().map(|j| (j, w, h))
 }
 
 pub struct Capture {

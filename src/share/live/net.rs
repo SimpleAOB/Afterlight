@@ -14,6 +14,7 @@ use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaKind, MediaTime, Mid, Pt};
 use str0m::net::{Protocol, Receive};
+use str0m::bwe::{Bitrate, BweKind};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
 use super::signal::SigEvent;
@@ -25,6 +26,8 @@ pub struct NetConfig {
     /// The LAN address the socket answers on (host candidate).
     pub lan: SocketAddr,
     pub max_viewers: usize,
+    /// Estimate each viewer's bandwidth (TWCC) for Auto quality.
+    pub bwe: bool,
 }
 
 struct Viewer {
@@ -42,6 +45,10 @@ struct Viewer {
     rtt_ms: u32,
     loss_pct: f32,
     last_bytes: Option<(u64, Instant)>,
+    /// Bandwidth estimate to this viewer (0 = none yet).
+    bwe_kbps: u32,
+    /// The desired rate last handed to this viewer's estimator.
+    bwe_desired: u32,
 }
 
 impl Viewer {
@@ -60,6 +67,8 @@ impl Viewer {
             rtt_ms: 0,
             loss_pct: 0.0,
             last_bytes: None,
+            bwe_kbps: 0,
+            bwe_desired: 0,
         }
     }
 }
@@ -238,8 +247,13 @@ impl Net {
             .enable_opus(true, false)
             // Room for a big keyframe at high bitrates, plus resends.
             .set_send_buffer_video(4000)
-            .set_stats_interval(Some(Duration::from_secs(1)))
-            .build(now);
+            .set_stats_interval(Some(Duration::from_secs(1)));
+        if self.cfg.bwe {
+            // Start from what we send now; it then follows the viewer's link.
+            let start = self.controls.bitrate_kbps.load(Ordering::Relaxed).max(1000) as u64;
+            rtc = rtc.enable_bwe(Some(Bitrate::kbps(start)));
+        }
+        let mut rtc = rtc.build(now);
         if let Ok(c) = Candidate::host(self.cfg.lan, "udp") {
             rtc.add_local_candidate(c);
         }
@@ -401,6 +415,14 @@ impl Net {
                 changed = true;
                 continue;
             }
+            if self.cfg.bwe && v.connected {
+                // How far the estimator should probe: Auto's ceiling.
+                let desired = self.controls.bwe_desired_kbps.load(Ordering::Relaxed);
+                if desired > 0 && desired != v.bwe_desired {
+                    v.bwe_desired = desired;
+                    rtc.bwe().set_bitrate(Bitrate::kbps(0), Bitrate::kbps(desired as u64));
+                }
+            }
             if let Err(e) = rtc.handle_input(Input::Timeout(now)) {
                 crate::log!("Viewer {id}: {e:?}");
                 rtc.disconnect();
@@ -454,6 +476,15 @@ impl Net {
                                 want_keyframe = true;
                             }
                         }
+                        Event::EgressBitrateEstimate(kind) => match kind {
+                            BweKind::Twcc { estimate, can_probe } => {
+                                v.bwe_kbps = if can_probe { (estimate.as_u64() / 1000) as u32 } else { 0 };
+                            }
+                            BweKind::Remb { estimate, .. } if v.bwe_kbps == 0 => {
+                                v.bwe_kbps = (estimate.as_u64() / 1000) as u32;
+                            }
+                            _ => {}
+                        },
                         Event::PeerStats(s) => {
                             if let Some((b, t)) = v.last_bytes {
                                 let dt = s.timestamp.saturating_duration_since(t).as_secs_f64();
@@ -508,6 +539,7 @@ impl Net {
                 kbps: v.kbps,
                 rtt_ms: v.rtt_ms,
                 loss_pct: v.loss_pct,
+                bwe_kbps: if v.connected { v.bwe_kbps } else { 0 },
             })
             .collect();
         list.sort_by(|a, b| a.id.len().cmp(&b.id.len()).then(a.id.cmp(&b.id)));

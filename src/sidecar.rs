@@ -40,6 +40,9 @@ pub struct ClipMeta {
     /// When the clip was recorded ("YYYY-MM-DD_HH-MM-SS"), kept once the file is renamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<String>,
+    /// Title shown in Clip History (the file name stays as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Starred in Clip History: never deleted by the storage limit.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
@@ -167,6 +170,15 @@ pub fn remove(clip: &Path) {
 pub fn set_favorite(clip: &Path, on: bool) -> std::io::Result<()> {
     let mut meta = read(clip).unwrap_or_default();
     meta.favorite = on;
+    write(clip, &meta)
+}
+
+/// Sets or clears (empty) the clip's title.
+#[allow(dead_code)] // used by the UI crate
+pub fn set_title(clip: &Path, title: &str) -> std::io::Result<()> {
+    let mut meta = read(clip).unwrap_or_default();
+    let t = title.trim();
+    meta.title = (!t.is_empty()).then(|| t.to_string());
     write(clip, &meta)
 }
 

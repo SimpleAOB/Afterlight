@@ -1,9 +1,27 @@
 # Afterlight
 
-An always-on instant replay recorder and live screen share for Windows 11, built to stay
-out of your games' way. It sits in the tray. Press **F7** and the last 30 seconds are saved to
-`%USERPROFILE%\Videos\Afterlight` as an MP4 with video and one audio track: your system sound and mic mixed together. Set
-`SEPARATE_AUDIO_TRACKS` in `config.rs` to also get them as separate tracks.
+Instant replay and live screen share for Windows. It sits in the tray and stays out of your
+games' way. Press **F7** and the last 30 seconds are saved.
+
+**[Download for Windows](https://github.com/SimpleAOB/Afterlight/releases/latest/download/Afterlight-Setup.exe)** · [Website](https://afterlight.simpleaob.com) · [All releases](https://github.com/SimpleAOB/Afterlight/releases)
+
+![Clips sorted by game](docs/screenshots/games.jpg)
+
+- **F7 saves the last 30 seconds.** Game sound, mic and voice chat mixed into one track, ready to paste into Discord, and each on its own track too.
+- **Safe with anti-cheat.** Uses Windows' own screen capture. Nothing is injected into games.
+- **Sorted by game.** Every clip is tagged with the game you were playing, with real cover art.
+- **Trim and shrink.** Cut a clip in place without re-encoding, or fit it under Discord's 10 MB.
+- **Go live.** Friends watch your screen in their browser over a direct connection. No account needed.
+- **Small files.** Clips are re-encoded to AV1 in the background at about half the size.
+
+| | |
+| --- | --- |
+| ![A game's clips](docs/screenshots/clips.jpg) | ![Trim a clip](docs/screenshots/trim.jpg) |
+| Every clip from one game, newest first | Trim without re-encoding |
+
+<p align="center"><img src="docs/screenshots/share.jpg" alt="Live screen share" width="520"></p>
+
+Needs Windows 10 (1903+) or 11 and an NVIDIA GPU (AV1 shrinking needs an RTX 40 series).
 
 ## Why it's light
 
@@ -15,19 +33,20 @@ out of your games' way. It sits in the tray. Press **F7** and the last 30 second
   The game never waits on the recorder.
 - **Replay buffer of compressed packets in RAM** (about 100 MB for 30 s at 1440p). Saving a
   clip is a remux with no re-encode, so it takes well under a second.
-- Audio: WASAPI loopback and mic, 48 kHz AAC, kept in sync on one clock.
+- Audio: WASAPI loopback, mic and voice chat apps (process loopback), kept as 48 kHz PCM on one
+  clock and encoded to AAC when a clip is saved.
 
 ## Clip history
 
 Double-click the tray icon (or pick **Clip history** in its menu) to browse your clips.
 It opens on a "Pick a game" screen of poster tiles. Pick one to see that game's clips,
-sortable by date, game, length or size. Right-click a clip to play, crop, rename (F2),
+sortable by date, game, length or size. Right-click a clip to play, trim, fit to size, rename (F2),
 copy the file (paste it into Discord or a folder), copy its path, show it in Explorer, or
 delete it (it goes to the Recycle Bin).
 
 **Play** opens the clip in the window, with sound (Space plays/pauses, arrows seek 5 s,
 Page Up/Down for the previous/next clip); "Open in default player" is still in the menu.
-**Crop** shows a timeline of frames: drag the start/end handles (the video follows) or click
+**Trim** shows a timeline of frames: drag the start/end handles (the video follows) or click
 the timeline to scrub, and play the selection to check it. It trims without re-encoding, so
 it is instant and lossless; the start snaps to a keyframe (every 1 s).
 
@@ -82,8 +101,7 @@ Cached thumbnails, posters and window settings live in `%LOCALAPPDATA%\Afterligh
 
 ## Coming from Screen Clips Recorder
 
-Afterlight used to be called Screen Clips Recorder. The first time `Afterlight.exe` (or the
-Clip History window) starts, it renames the old folders so nothing is lost:
+Afterlight used to be called Screen Clips Recorder. The first time `Afterlight.exe` starts, it renames the old folders so nothing is lost:
 
 | Old | New |
 | --- | --- |
@@ -99,11 +117,16 @@ folder keeps being used from its old place until a later start can move it.
 
 Tray menu > **Settings…** (or Settings in Clip History):
 
-- **System audio / Microphone volume**, 0 to 400%. Over 100% boosts a quiet source.
+- **System audio / Voice chat / Microphone volume**, 0 to 400%. Over 100% boosts a quiet source.
+- **Mic in clips / Voice chat in clips** (on by default): whether the mix has them. Each is
+  always on its own track too, and the player's Mic and Voice chat buttons change it per clip
+  (the mix is rebuilt from the separate tracks; video is copied).
+- **Remove mic noise** (off by default): RNNoise on the mic when a clip is saved, at background
+  priority (about 0.15 s of one core per 30 s).
 - **Make saved clips the same loudness** (on by default, -14 LUFS). When a clip is saved its
   mixed audio is measured (ITU-R BS.1770 integrated loudness), given one gain for the whole
   clip, and passed through a look-ahead limiter that keeps peaks under about -1 dBTP. It is
-  done from PCM kept alongside the replay buffer (~12 MB) and re-encoded once, so it costs a
+  done from PCM kept alongside the replay buffer (~20 MB for 30 s) and encoded once, so it costs a
   few milliseconds per save and nothing while recording.
 - **Clip length**, 5 s to 2 min (30 s by default). The replay buffer lives in RAM, so the
   window shows roughly how much a length needs at your screen size (about 120 MB for 30 s
@@ -184,10 +207,12 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | `capture.rs` | WGC monitor capture into a GPU texture |
 | `video.rs` | 60 fps pacing, GPU BGRA to NV12, feeds the encoder |
 | `video_encoder.rs` | Hardware H.264 encoder (NVENC) through Media Foundation |
-| `audio.rs` | System audio and mic capture, AAC encoding |
-| `mixer.rs` | Mixes system audio and mic into the first audio track |
-| `replay.rs` | The 30 s ring buffer of compressed packets |
-| `clip_writer.rs` | Remuxes a buffer snapshot to MP4 |
+| `audio.rs` | System, mic and voice chat capture into PCM; AAC encoder |
+| `tracks.rs` | The four audio tracks: voice chat apps, mixing |
+| `denoise.rs` | Mic noise removal (RNNoise) on saved clips |
+| `mp4meta.rs` | Marks the mix as the track to play and names the audio tracks |
+| `replay.rs` | The 30 s ring buffer: video packets and each source's PCM |
+| `clip_writer.rs` | Remuxes a buffer snapshot to MP4, encodes its audio tracks |
 | `game_tag.rs` | Finds the foreground game when a clip is saved |
 | `ui/` | The window's Rust side (Tauri commands): library, posters, crop, settings |
 | `share/` | Screen share: capture/encode (`win/`), WebRTC and signaling (`live/`) |

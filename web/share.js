@@ -15,9 +15,12 @@ window.Share = (() => {
   let s = null;         // settings being edited
   let saveTimer = 0;
   let editing = false;
-  let visible = false;
+  let pageVisible = false;      // the Share page
+  let settingsVisible = false;  // Settings > Share
   let pollTimer = 0;
   let custom = false;   // Custom picked by hand (keeps the details open)
+  let thumbs = [];      // monitor previews (data URLs)
+  let thumbTimer = 0;
 
   const mbps = k => (k / 1000).toFixed(k % 1000 ? 1 : 0);
   function uptime(sec) {
@@ -34,14 +37,50 @@ window.Share = (() => {
   const paint = el => el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min)) * 100 + '%');
   const presets = () => PRESETS.filter(p => !st || st.resolutions.includes(p.height));
   const presetOf = () => presets().findIndex(p => p.height === s.height && p.fps === s.fps && p.kbps === s.bitrate_kbps);
+  // "Display 1 (3840x2160), main" -> name and details.
+  function monParts(label) {
+    const m = /^(.*?) \((\d+)x(\d+)\)(, main)?$/.exec(label);
+    return m ? { name: m[1], size: `${m[2]}×${m[3]}`, main: !!m[4] } : { name: label, size: '', main: false };
+  }
+
+  // ------------------------------------------------------------ monitors
+  function renderMonitors() {
+    const box = $('#sh-monitors');
+    const sel = Math.min(s.monitor, Math.max(0, st.monitors.length - 1));
+    box.innerHTML = st.monitors.map((label, i) => {
+      const m = monParts(label), t = thumbs[i];
+      return `<button class="mon${i === sel ? ' on' : ''}" role="radio" aria-checked="${i === sel}" data-i="${i}">
+        <span class="mon-shot">${t ? `<img src="${t.url}" alt="">` : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/></svg>'}</span>
+        <span class="mon-txt"><b>${esc(m.name)}</b><span>${[m.size, m.main ? 'Main' : ''].filter(Boolean).join(' · ')}</span></span>
+      </button>`;
+    }).join('');
+  }
+  // Only swap the pictures, so a click isn't lost to a re-render.
+  function paintThumbs() {
+    $('#sh-monitors').querySelectorAll('.mon').forEach((b, i) => {
+      const t = thumbs[i], shot = b.querySelector('.mon-shot');
+      if (!t) return;
+      const img = shot.querySelector('img');
+      if (img) img.src = t.url; else shot.innerHTML = `<img src="${t.url}" alt="">`;
+    });
+  }
+  async function loadThumbs() {
+    clearTimeout(thumbTimer);
+    if (!pageVisible) return;
+    try {
+      thumbs = (await invoke('share_monitor_thumbs')) || [];
+      paintThumbs();
+    } catch (e) { /* previews are optional */ }
+    if (pageVisible) thumbTimer = setTimeout(loadThumbs, 2000);
+  }
 
   // ------------------------------------------------------------ render
   function fillForm() {
     $('#sh-height').innerHTML = st.resolutions.map(h => `<option value="${h}">${h === 0 ? 'Native' : RES[h] || h + 'p'}</option>`).join('');
     $('#sh-height').value = s.height;
-    $('#sh-monitor').innerHTML = st.monitors.map((m, i) => `<option value="${i}">${esc(m)}</option>`).join('');
-    $('#sh-monitor').value = Math.min(s.monitor, Math.max(0, st.monitors.length - 1));
-    $('#sh-preset').innerHTML = presets().map((p, i) => `<button data-i="${i}">${p.label}</button>`).join('') + '<button data-i="-1">Custom</button>';
+    renderMonitors();
+    $('#sh-preset').innerHTML = '<button data-i="auto">Auto</button>' + presets().map((p, i) => `<button data-i="${i}">${p.label}</button>`).join('') + '<button data-i="-1">Custom</button>';
+    $('#sh-pct').value = [75, 80, 85, 90].includes(s.auto_pct) ? s.auto_pct : 80;
     for (const b of $('#sh-fps').children) b.classList.toggle('on', +b.dataset.v === s.fps);
     $('#sh-rate').value = s.bitrate_kbps;
     $('#sh-quality').value = s.quality >= 75 ? 100 : s.quality >= 25 ? 50 : 0;
@@ -63,12 +102,24 @@ window.Share = (() => {
     $('#sh-excl-row').classList.toggle('off', !s.audio);
 
     const pi = presetOf();
-    const isCustom = custom || pi < 0;
-    for (const b of $('#sh-preset').children) b.classList.toggle('on', isCustom ? b.dataset.i === '-1' : +b.dataset.i === pi);
+    const isCustom = !s.auto && (custom || pi < 0);
+    for (const b of $('#sh-preset').children) {
+      const i = b.dataset.i;
+      b.classList.toggle('on', s.auto ? i === 'auto' : isCustom ? i === '-1' : i !== 'auto' && +i === pi);
+    }
     $('#sh-custom').hidden = !isCustom;
     const up = Math.ceil((s.bitrate_kbps / 1000) * Math.max(1, s.max_viewers) * 1.1);
-    $('#sh-q-hint').textContent = `${RES[s.height] || s.height + 'p'} · ${s.fps} fps · ${mbps(s.bitrate_kbps)} Mbps`;
-    $('#sh-q-hint').title = `About ${up} Mbps upload with ${s.max_viewers} viewers`;
+    const hint = $('#sh-q-hint');
+    if (s.auto) {
+      const enc = st?.live && st.encoder;
+      hint.textContent = enc && enc.height
+        ? `Now ${enc.height}p · ${Math.round(enc.fps) >= 45 ? 60 : 30} fps · ${mbps(enc.kbps)} Mbps`
+        : 'Up to 1440p60, adjusts to viewers';
+      hint.title = 'Picks resolution, frame rate and bitrate from each viewer’s connection';
+    } else {
+      hint.textContent = `${RES[s.height] || s.height + 'p'} · ${s.fps} fps · ${mbps(s.bitrate_kbps)} Mbps`;
+      hint.title = `About ${up} Mbps upload with ${s.max_viewers} viewers`;
+    }
 
     const r = $('#sh-rate');
     paint(r);
@@ -167,7 +218,8 @@ window.Share = (() => {
     } else if (!editing) {
       // Keep local edits; adopt changes made elsewhere (a new link from the tray).
       s = { ...st.settings };
-      if (!$('#page-share').contains(document.activeElement)) fillForm();
+      if (!document.activeElement?.closest('[data-share]')) fillForm();
+      else syncLabels();
     }
     renderLive();
   }
@@ -177,7 +229,7 @@ window.Share = (() => {
     pollTimer = setTimeout(async () => {
       if (document.visibilityState === 'visible') await refresh();
       poll();
-    }, visible ? 1000 : 4000);
+    }, pageVisible || settingsVisible ? 1000 : 4000);
   }
 
   // ------------------------------------------------------------ edits
@@ -207,7 +259,7 @@ window.Share = (() => {
     });
   }
   bind('#sh-height', 'height', Number, true);
-  bind('#sh-monitor', 'monitor', Number, true);
+  bind('#sh-pct', 'auto_pct', Number, true);
   bind('#sh-rate', 'bitrate_kbps', Number, false);
   bind('#sh-quality', 'quality', Number, true);
   bind('#sh-key', 'keyframe_secs', Number, true);
@@ -223,8 +275,16 @@ window.Share = (() => {
   $('#sh-preset').addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b || !s) return;
+    if (b.dataset.i === 'auto') {
+      custom = false;
+      s.auto = true;
+      syncLabels();
+      save(true);
+      return;
+    }
     const i = +b.dataset.i;
-    if (i < 0) { custom = true; syncLabels(); return; }
+    s.auto = false;
+    if (i < 0) { custom = true; syncLabels(); save(true); return; }
     const p = presets()[i];
     custom = false;
     Object.assign(s, { height: p.height, fps: p.fps, bitrate_kbps: p.kbps });
@@ -234,6 +294,19 @@ window.Share = (() => {
     syncLabels();
     save(true);
   });
+
+  $('#sh-monitors').addEventListener('click', e => {
+    const b = e.target.closest('.mon');
+    if (!b || !s) return;
+    s.monitor = +b.dataset.i;
+    $('#sh-monitors').querySelectorAll('.mon').forEach(x => {
+      x.classList.toggle('on', x === b);
+      x.setAttribute('aria-checked', String(x === b));
+    });
+    save(true);
+  });
+
+  $('#sh-more-settings').addEventListener('click', () => window.openSettings?.('share'));
 
   $('#sh-fps').addEventListener('click', e => {
     const b = e.target.closest('button');
@@ -297,10 +370,14 @@ window.Share = (() => {
   poll();
 
   return {
-    shown(on) {
-      visible = on;
-      if (on) refresh();
+    // page: the Share page is showing; settings: Settings > Share is.
+    shown(page, settings = false) {
+      const was = pageVisible || settingsVisible;
+      pageVisible = page;
+      settingsVisible = settings;
+      if ((page || settings) && !was) refresh();
       poll();
+      if (page) loadThumbs(); else clearTimeout(thumbTimer);
     },
   };
 })();

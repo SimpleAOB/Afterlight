@@ -167,6 +167,20 @@ pub fn renamed(old: &Path, new: &Path) {
     });
 }
 
+/// Deletes the copies made from a clip whose sound changed (`src` = its file name).
+pub fn forget(src: &str) {
+    let gone: Vec<String> = update(|ix| {
+        let drop: Vec<String> = ix.copies.iter().filter(|(_, e)| e.src.eq_ignore_ascii_case(src)).map(|(f, _)| f.clone()).collect();
+        for f in &drop {
+            ix.copies.remove(f);
+        }
+        drop
+    });
+    for f in &gone {
+        let _ = std::fs::remove_file(dir().join(f));
+    }
+}
+
 /// Deletes copies whose clip is gone or was trimmed in place, copies unused
 /// for 14 days, and stray files (an encode that was quit half-way).
 /// `durations` gives each clip's current length by file name (lower case);
@@ -527,8 +541,9 @@ mod encode {
             let mut audio_bytes_per_sec = 0.0;
             let mut i = 0u32;
             while let Ok(t) = r.GetNativeMediaType(i, 0) {
-                if t.GetGUID(&MF_MT_MAJOR_TYPE)? == MFMediaType_Audio {
-                    audio_bytes_per_sec += t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(24_000) as f64;
+                // Only the first audio track (the mix) goes into the copy.
+                if t.GetGUID(&MF_MT_MAJOR_TYPE)? == MFMediaType_Audio && audio_bytes_per_sec == 0.0 {
+                    audio_bytes_per_sec = t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap_or(24_000) as f64;
                 }
                 i += 1;
             }
@@ -622,6 +637,7 @@ mod encode {
             // (writer stream, is video) for each reader stream.
             let mut map: Vec<Option<(u32, bool)>> = Vec::new();
             let mut i = 0u32;
+            let mix = crate::ui::media::file_audio_streams(src, &r).first().copied();
             while let Ok(t) = r.GetNativeMediaType(i, 0) {
                 let major = t.GetGUID(&MF_MT_MAJOR_TYPE)?;
                 if major == MFMediaType_Video && map.iter().all(|m| !matches!(m, Some((_, true)))) {
@@ -644,7 +660,9 @@ mod encode {
                     }
                     last?;
                     map.push(Some((idx, true)));
-                } else if major == MFMediaType_Audio {
+                } else if major == MFMediaType_Audio && Some(i) == mix {
+                    // The mix only: the separate system/mic/voice chat tracks
+                    // would cost size, and sites play the first track anyway.
                     let idx = wr.AddStream(&t)?;
                     wr.SetInputMediaType(idx, &t, None)?;
                     map.push(Some((idx, false)));

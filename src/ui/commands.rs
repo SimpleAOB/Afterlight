@@ -250,6 +250,47 @@ pub async fn crop_clip(path: String, start: f64, end: f64, replace: Option<bool>
     Ok(Cropped { stem: stem_of(&dst), path: dst, duration: secs })
 }
 
+/// Rebuilds the clip's main audio track from its separate tracks, with or
+/// without the mic and voice chat. Video and the separate tracks are copied.
+#[tauri::command]
+pub async fn set_clip_audio(path: String, mic: bool, voice: bool) -> Res<()> {
+    let src = clip_path(&path)?;
+    let tmp = src.with_extension("audio-tmp.mp4");
+    let (s2, t2) = (src.clone(), tmp.clone());
+    let t0 = std::time::Instant::now();
+    if let Err(e) = media::with_mf(move || media::remix(&s2, &t2, mic, voice)) {
+        let _ = std::fs::remove_file(&tmp);
+        paths::log(&format!("Audio change of {} failed: {e}", src.display()));
+        return Err(e.message().to_string());
+    }
+    // The player may still be letting go of the file; give it a moment.
+    let mut done = Err(std::io::Error::other("busy"));
+    for _ in 0..15 {
+        done = std::fs::rename(&tmp, &src);
+        if done.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        paths::log(&format!("Couldn't replace {}: {e}", src.display()));
+        return Err("The clip is in use. Close it and try again.".into());
+    }
+    let mut meta = sidecar::read(&src).unwrap_or_default();
+    if meta.recorded.is_none() {
+        meta.recorded = library::key_from_stem(&stem_of(&src));
+    }
+    let audio = meta.extra.entry("audio").or_insert_with(|| serde_json::json!({ "tracks": crate::tracks::KEYS }));
+    audio["mic"] = serde_json::Value::Bool(mic);
+    audio["voice"] = serde_json::Value::Bool(voice);
+    let _ = sidecar::write(&src, &meta);
+    // Fit to size copies have the old sound.
+    crate::fit::forget(&src.file_name().unwrap_or_default().to_string_lossy());
+    paths::log(&format!("Audio of {}: mic {}, voice chat {} ({} ms)", src.display(), if mic { "on" } else { "off" }, if voice { "on" } else { "off" }, t0.elapsed().as_millis()));
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct Renamed {
     stem: String,
@@ -309,6 +350,16 @@ pub async fn delete_clip(path: String) -> Res<()> {
 pub async fn set_favorite(path: String, on: bool) -> Res<()> {
     let p = clip_path(&path)?;
     sidecar::set_favorite(&p, on).map_err(|e| format!("Couldn't save: {e}"))
+}
+
+/// Sets the clip's title (empty clears it). Only stored in clips.json.
+#[tauri::command]
+pub async fn set_clip_title(path: String, title: String) -> Res<()> {
+    let p = clip_path(&path)?;
+    if title.chars().count() > 120 {
+        return Err("Too long".into());
+    }
+    sidecar::set_title(&p, &title).map_err(|e| format!("Couldn't save: {e}"))
 }
 
 #[tauri::command]
@@ -638,4 +689,31 @@ pub async fn share_kick(id: String) -> Res<()> {
 #[tauri::command]
 pub fn share_new_password() -> String {
     share::settings::random_password()
+}
+
+#[derive(serde::Serialize)]
+pub struct MonitorThumb {
+    /// JPEG as a data: URL.
+    url: String,
+    w: u32,
+    h: u32,
+}
+
+/// A small picture of each monitor, in the Share page's order.
+#[tauri::command]
+pub async fn share_monitor_thumbs() -> Vec<Option<MonitorThumb>> {
+    tauri::async_runtime::spawn_blocking(|| {
+        share::win::capture::thumbnails(320)
+            .into_iter()
+            .map(|t| {
+                t.map(|(jpg, w, h)| MonitorThumb {
+                    url: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpg)),
+                    w,
+                    h,
+                })
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }

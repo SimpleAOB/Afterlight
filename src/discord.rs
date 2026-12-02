@@ -64,6 +64,8 @@ const PHRASES: [&str; 30] = [
 const PHRASE_SECS: u64 = 300;
 const TICK: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_secs(30);
+/// How long an unknown fullscreen app must stay in front to count as a game.
+const CONFIRM: Duration = Duration::from_secs(10);
 
 /// Apps that cover the screen but aren't games.
 const NOT_GAMES: &[&str] = &[
@@ -79,6 +81,14 @@ const NOT_GAMES: &[&str] = &[
     "vlc.exe", "mpc-hc.exe", "mpc-hc64.exe", "mpc-be.exe", "mpc-be64.exe", "mpv.exe", "potplayer.exe",
     "potplayer64.exe", "potplayermini.exe", "potplayermini64.exe", "wmplayer.exe", "microsoft.media.player.exe",
     "video.ui.exe", "spotify.exe", "photos.exe",
+    // screenshot tools, overlays and utilities (some cover the screen for a moment)
+    "sharex.exe", "greenshot.exe", "lightshot.exe", "flameshot.exe", "snippingtool.exe", "screenclippinghost.exe",
+    "screensketch.exe", "picpick.exe", "snagit32.exe", "snagiteditor.exe", "gyazo.exe", "gamebar.exe",
+    "gamebarftserver.exe", "gameoverlayui.exe", "nvidia overlay.exe", "nvcontainer.exe", "nvidia app.exe",
+    "rtss.exe", "msiafterburner.exe", "powertoys.exe", "powertoys.powerlauncher.exe", "everything.exe",
+    "taskmgr.exe", "magnify.exe", "osk.exe", "medal.exe", "overwolf.exe", "obs32.exe", "streamlabs obs.exe",
+    "logonui.exe", "consent.exe", "rundll32.exe", "dwm.exe", "mmc.exe", "control.exe", "systemsettings.exe",
+    "wallpaper32.exe", "wallpaper64.exe", "livelywpf.exe", "rainmeter.exe",
     // chat, streaming, launchers, work
     "discord.exe", "obs64.exe", "teams.exe", "ms-teams.exe", "zoom.exe", "slack.exe", "steam.exe",
     "steamwebhelper.exe", "code.exe", "devenv.exe", "mstsc.exe", "vmware.exe", "vmconnect.exe",
@@ -239,6 +249,8 @@ struct GameWatch {
     game: Game,
     proc: Option<HANDLE>,
     art: art::Lookup,
+    /// A fullscreen app not known to be a game: (pid, first seen).
+    candidate: Option<(u32, Instant)>,
 }
 
 impl GameWatch {
@@ -248,23 +260,35 @@ impl GameWatch {
             let exe = fg.exe_path.as_deref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             if !exe.is_empty() && !NOT_GAMES.contains(&exe.as_str()) {
                 let info = crate::game_tag::resolve(&fg);
-                if !info.name.is_empty() && info.name != "Desktop" && info.name != "Unknown" {
+                let found = fg.exe_path.as_deref().and_then(|p| self.art.find(p));
+                // A known game (Steam library or Discord's game list) counts at
+                // once. Anything else must still be fullscreen in front a check
+                // later, so a screenshot tool's overlay or a popup that briefly
+                // covers the screen isn't taken for a game.
+                let known = info.steam_appid.is_some() || found.is_some();
+                let steady = matches!(self.candidate, Some((pid, t)) if pid == fg.pid && t.elapsed() >= CONFIRM);
+                if !known && !steady {
+                    if self.candidate.map(|(pid, _)| pid) != Some(fg.pid) {
+                        self.candidate = Some((fg.pid, Instant::now()));
+                    }
+                } else if !info.name.is_empty() && info.name != "Desktop" && info.name != "Unknown" {
                     self.forget();
                     self.proc = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, fg.pid).ok() };
                     if self.proc.is_some() {
                         self.pid = fg.pid;
-                        let found = fg.exe_path.as_deref().and_then(|p| self.art.find(p));
                         let art = found.as_ref().and_then(|f| f.icon.clone()).or_else(|| info.steam_appid.map(art::steam_cover));
                         // Steam's name wins (it's the store name); otherwise Discord's.
                         let name = match (&info.steam_appid, found) {
                             (None, Some(f)) => f.name,
                             _ => info.name,
                         };
-                        log!("Discord status: playing {name} (art: {})", if art.is_some() { "yes" } else { "no" });
+                        log!("Discord status: playing {name} ({exe}, art: {})", if art.is_some() { "yes" } else { "no" });
                         self.game = Game { name, art };
                     }
                 }
             }
+        } else if !fg.fullscreen || fg.pid == self.pid {
+            self.candidate = None;
         }
         let h = self.proc?;
         let mut code = 0u32;
@@ -285,6 +309,7 @@ impl GameWatch {
         }
         self.pid = 0;
         self.game = Game::default();
+        self.candidate = None;
     }
 }
 

@@ -14,8 +14,3 @@ pub const AUDIO_RATE: u32 = 48_000;
 pub const AUDIO_CHANNELS: u16 = 2;
 
 // The save hotkey, volumes and loudness target are user settings now: see user_settings.rs.
-
-/// Also write system audio and mic as separate extra tracks after the mix.
-/// Off by default: some players pick one of the extra tracks instead of the
-/// mix, so clips get a single audio track that every player plays.
-pub const SEPARATE_AUDIO_TRACKS: bool = false;

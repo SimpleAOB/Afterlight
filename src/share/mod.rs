@@ -2,13 +2,14 @@
 //! and Opus). Runs inside the tray process next to the recorder, so going live
 //! works with the window closed. The window drives it through `crate::ipc`.
 
+pub mod auto;
 pub mod live;
 pub mod media;
 pub mod opus_enc;
 pub mod settings;
 pub mod win;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -26,6 +27,10 @@ struct Running {
     started: Instant,
     /// For the encoder FPS readout.
     last_frames: (u64, u64, Instant),
+    /// Auto quality state (None when Auto is off).
+    auto: Option<auto::Auto>,
+    /// Ends this session's Auto thread.
+    auto_stop: Arc<AtomicBool>,
 }
 
 struct Share {
@@ -125,20 +130,97 @@ pub fn start() -> Result<(), String> {
     }
     let s = sh.settings.lock().unwrap().clone();
     let controls = Arc::new(Controls::default());
-    controls.bitrate_kbps.store(s.bitrate_kbps, Ordering::Relaxed);
+    let auto = new_auto(&s);
+    let eff = effective(&s, auto.as_ref());
+    controls.bitrate_kbps.store(eff.bitrate_kbps, Ordering::Relaxed);
+    if let Some(a) = &auto {
+        controls.bwe_desired_kbps.store(a.ceiling(), Ordering::Relaxed);
+        crate::log!("Auto: starting at {}p{} {} kbps", a.step().height, a.step().fps, a.kbps);
+    }
     controls.link_preview.store(s.link_preview, Ordering::Relaxed);
     *controls.next_snapshot.lock().unwrap() = Some(Instant::now() + media::SNAPSHOT_FIRST);
     let live = Live::start(&s, controls.clone())?;
-    let stream = Stream::start(&s, controls.clone(), live.sink());
-    *running = Some(Running { live, stream, controls, started: Instant::now(), last_frames: (0, 0, Instant::now()) });
+    let stream = Stream::start(&eff, controls.clone(), live.sink());
+    let auto_stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = auto_stop.clone();
+        let _ = std::thread::Builder::new().name("share-auto".into()).spawn(move || auto_loop(stop));
+    }
+    *running = Some(Running { live, stream, controls, started: Instant::now(), last_frames: (0, 0, Instant::now()), auto, auto_stop });
     drop(running);
     changed();
     Ok(())
 }
 
+/// Auto state for these settings, or None when Auto is off.
+fn new_auto(s: &Settings) -> Option<auto::Auto> {
+    if !s.auto {
+        return None;
+    }
+    let mons = win::capture::monitors();
+    let m = mons.get(s.monitor as usize).or(mons.first());
+    let (w, h) = m.map(|m| (m.width, m.height)).unwrap_or((1920, 1080));
+    Some(auto::Auto::new(w, h))
+}
+
+/// The settings the stream runs with: Auto's picks in place of the manual ones.
+fn effective(s: &Settings, auto: Option<&auto::Auto>) -> Settings {
+    let mut e = s.clone();
+    if let Some(a) = auto {
+        e.height = a.step().height;
+        e.fps = a.step().fps;
+        e.bitrate_kbps = a.kbps;
+    }
+    e
+}
+
+/// Restart capture/encoding with new picture settings; viewers stay connected.
+fn restart_stream(r: &mut Running, eff: &Settings) {
+    // Same Controls: the network side sends keyframe requests there. The new
+    // encoder starts with a keyframe, so viewers just see the picture change
+    // after a short pause.
+    let old_stream = std::mem::replace(&mut r.stream, Stream::idle());
+    old_stream.stop();
+    r.controls.frames_encoded.store(0, Ordering::Relaxed);
+    r.controls.video_bytes.store(0, Ordering::Relaxed);
+    r.last_frames = (0, 0, Instant::now());
+    r.stream = Stream::start(eff, r.controls.clone(), r.live.sink());
+}
+
+/// While live with Auto on: every second, fit the bitrate (and when needed
+/// the picture size) to the viewers' connections.
+fn auto_loop(stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let s = share().settings.lock().unwrap().clone();
+        let mut running = share().running.lock().unwrap();
+        let Some(r) = running.as_mut() else { break };
+        if r.auto_stop.load(Ordering::Relaxed) || !Arc::ptr_eq(&r.auto_stop, &stop) {
+            break;
+        }
+        let Some(a) = r.auto.as_mut() else { continue };
+        let st = r.live.status();
+        let watching: Vec<_> = st.viewers.iter().filter(|v| v.state == "watching").collect();
+        let weakest = watching.iter().map(|v| v.bwe_kbps).filter(|k| *k > 0).min();
+        let switch = a.tick(Instant::now(), weakest, s.auto_pct);
+        r.controls.bitrate_kbps.store(a.kbps, Ordering::Relaxed);
+        r.controls.bwe_desired_kbps.store(a.ceiling(), Ordering::Relaxed);
+        if switch.is_some() {
+            let st = a.step().clone();
+            crate::log!("Auto: {}p{} at {} kbps (weakest viewer {:?} kbps)", st.height, st.fps, a.kbps, weakest);
+            let eff = effective(&s, r.auto.as_ref());
+            restart_stream(r, &eff);
+        }
+    }
+}
+
 pub fn stop() {
     let r = share().running.lock().unwrap().take();
     if let Some(r) = r {
+        r.auto_stop.store(true, Ordering::Relaxed);
         r.stream.stop();
         r.live.stop();
         changed();
@@ -233,10 +315,11 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
         || old.room != settings.room
         || old.password != settings.password
         || old.max_viewers != settings.max_viewers
-        || old.udp_port != settings.udp_port;
+        || old.udp_port != settings.udp_port
+        // Auto turns on bandwidth estimation, which is set per connection.
+        || old.auto != settings.auto;
     let picture_changed = old.monitor != settings.monitor
-        || old.height != settings.height
-        || old.fps != settings.fps
+        || (!settings.auto && (old.height != settings.height || old.fps != settings.fps))
         || old.quality != settings.quality
         || old.keyframe_secs != settings.keyframe_secs
         || old.audio != settings.audio
@@ -248,7 +331,13 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
     }
     let mut running = sh.running.lock().unwrap();
     if let Some(r) = running.as_mut() {
-        r.controls.bitrate_kbps.store(settings.bitrate_kbps, Ordering::Relaxed);
+        if settings.auto {
+            if old.monitor != settings.monitor {
+                r.auto = new_auto(&settings);
+            }
+        } else {
+            r.controls.bitrate_kbps.store(settings.bitrate_kbps, Ordering::Relaxed);
+        }
         if old.link_preview != settings.link_preview {
             r.controls.link_preview.store(settings.link_preview, Ordering::Relaxed);
             if settings.link_preview {
@@ -259,15 +348,8 @@ pub fn save(mut settings: Settings) -> Result<(), String> {
             }
         }
         if picture_changed {
-            // Same Controls: the network side sends keyframe requests there.
-            // The new encoder starts with a keyframe, so viewers just see the
-            // picture change after a short pause.
-            let old_stream = std::mem::replace(&mut r.stream, Stream::idle());
-            old_stream.stop();
-            r.controls.frames_encoded.store(0, Ordering::Relaxed);
-            r.controls.video_bytes.store(0, Ordering::Relaxed);
-            r.last_frames = (0, 0, Instant::now());
-            r.stream = Stream::start(&settings, r.controls.clone(), r.live.sink());
+            let eff = effective(&settings, r.auto.as_ref());
+            restart_stream(r, &eff);
         }
     }
     Ok(())

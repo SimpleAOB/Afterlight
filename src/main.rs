@@ -14,7 +14,9 @@ mod ipc;
 mod share;
 mod ui;
 mod audio;
-mod mixer;
+mod denoise;
+mod mp4meta;
+mod tracks;
 mod capture;
 mod clip_writer;
 mod clock;
@@ -52,7 +54,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotK
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use replay::{ReplayBuffer, Track};
+use replay::{ReplayBuffer, Src, Track};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_CLIP_DONE: u32 = WM_APP + 2;
@@ -116,10 +118,9 @@ fn start_recorder() -> std::result::Result<Recorder, String> {
             return Err("Video pipeline did not start within 15 s".into());
         }
     };
-    let mix = audio::MixTrack::new(&buf);
-    for (track, name) in [(Track::SystemAudio, "audio-system"), (Track::Mic, "audio-mic")] {
-        let (b, s, m) = (buf.clone(), stop.clone(), mix.clone());
-        threads.push(std::thread::Builder::new().name(name.into()).spawn(move || audio::run(track, b, s, m)).unwrap());
+    for (src, name) in [(Src::System, "audio-game"), (Src::Mic, "audio-mic"), (Src::Voice, "audio-voice")] {
+        let (b, s) = (buf.clone(), stop.clone());
+        threads.push(std::thread::Builder::new().name(name.into()).spawn(move || audio::run(src, b, s)).unwrap());
     }
     log!("Recorder running: {status}");
     Ok(Recorder { buf, stop, threads, saving: Arc::new(AtomicBool::new(false)), status })
@@ -190,12 +191,16 @@ fn write_sidecar(path: &std::path::Path, snap: &replay::Snapshot, secs: f64, fg:
         fps: v.map(|v| v.fps).unwrap_or(0),
         cropped_from: None,
         recorded: None,
+        title: None,
         favorite: false,
         extra: Default::default(),
     };
     if let Some(id) = session {
         meta.extra.insert("session".into(), serde_json::Value::String(id.into()));
     }
+    // Separate audio tracks and what the mix has in it (the player can change it).
+    let st = user_settings::current();
+    meta.extra.insert("audio".into(), serde_json::json!({ "tracks": tracks::KEYS, "mic": st.mic_in_mix, "voice": st.voice_in_mix }));
     if let Err(e) = sidecar::write(path, &meta) {
         log!("Couldn't write clip info: {e}");
     }
@@ -701,15 +706,16 @@ fn self_test(secs: u64) -> i32 {
     let Some(rec) = guard.as_ref() else { return 2 };
     let snap = rec.buf.snapshot();
     let count = |t: Track| snap.packets.iter().filter(|p| p.track == t).count();
+    let secs = |s: Src| snap.pcm[s as usize].samples.len() as f64 / 2.0 / config::AUDIO_RATE as f64;
     log!(
-        "TEST: {wall:.1} s, CPU {:.2}% of whole machine ({:.1}% of one core), buffer {:.1} MB, packets video {} mix {} system-audio {} mic {}",
+        "TEST: {wall:.1} s, CPU {:.2}% of whole machine ({:.1}% of one core), buffer {:.1} MB, video packets {}, audio game {:.1} s mic {:.1} s voice {:.1} s",
         cpu / wall / cores * 100.0,
         cpu / wall * 100.0,
         rec.buf.memory_bytes() as f64 / 1e6,
         count(Track::Video),
-        count(Track::Mix),
-        count(Track::SystemAudio),
-        count(Track::Mic)
+        secs(Src::System),
+        secs(Src::Mic),
+        secs(Src::Voice)
     );
     let path = clip_writer::new_clip_path();
     let t1 = std::time::Instant::now();
@@ -743,6 +749,11 @@ fn main() -> Result<()> {
     // `--fit-test <clip> <MB> [start end]`: makes a fit-to-size copy and logs the result (for testing).
     if let Some(i) = args.iter().position(|a| a == "--fit-test") {
         fit::test_cli(&args[i + 1..]);
+        return Ok(());
+    }
+    // `--audio-test <clip> [mic voice]`: rebuilds the main audio track and logs a report (for testing).
+    if let Some(i) = args.iter().position(|a| a == "--audio-test") {
+        ui::media::test_cli(&args[i + 1..]);
         return Ok(());
     }
     // The window (also "--history" from older shortcuts).
