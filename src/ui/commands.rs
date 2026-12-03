@@ -573,6 +573,15 @@ pub struct SettingsView {
     /// Apps that have played sound, for the "Leave out" picker.
     #[serde(default)]
     audio_apps: Vec<String>,
+    /// The GPU can encode AV1 (else shrinking runs on the CPU).
+    #[serde(default)]
+    hw_av1: bool,
+    /// "H.264 on RTX 4070 · AV1 shrink on RTX 4070"
+    #[serde(default)]
+    encoders: String,
+    /// Space shrinking has saved so far.
+    #[serde(default)]
+    shrink_saved: u64,
 }
 
 #[tauri::command]
@@ -588,6 +597,9 @@ pub fn get_settings() -> SettingsView {
         favorites_used,
         // Own thread: COM in MTA, away from the window's thread.
         audio_apps: std::thread::spawn(crate::proc_loopback::audio_apps).join().unwrap_or_default(),
+        hw_av1: crate::shrink::has_hardware_av1(),
+        encoders: crate::encoders::summary(),
+        shrink_saved: crate::encoders::saved_bytes(),
     }
 }
 
@@ -600,7 +612,7 @@ pub struct Saved {
 pub fn save_settings(settings: SettingsView) -> Res<Saved> {
     let mut user = settings.user;
     // The view-only fields come back in `extra` through the flatten; drop them.
-    for k in ["autostart", "steamgriddb_key", "recorder_running", "buffer_mb_per_sec", "storage_used", "favorites_used", "audio_apps"] {
+    for k in ["autostart", "steamgriddb_key", "recorder_running", "buffer_mb_per_sec", "storage_used", "favorites_used", "audio_apps", "hw_av1", "encoders", "shrink_saved"] {
         user.extra.remove(k);
     }
     // Keep keys the recorder added since this window opened.

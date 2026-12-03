@@ -78,6 +78,9 @@ pub struct UserSettings {
     /// Re-encode saved clips to AV1 on the GPU in the background (the recorder's shrink.rs).
     #[serde(default = "yes")]
     pub shrink_av1: bool,
+    /// Same, on the CPU, for GPUs without a hardware AV1 encoder (much slower, so off unless chosen).
+    #[serde(default)]
+    pub shrink_av1_cpu: bool,
     /// Open the window on a game's clips when it closes (the recorder's session_watch.rs).
     #[serde(default = "yes")]
     pub clips_after_game: bool,

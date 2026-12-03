@@ -68,7 +68,7 @@ const RETRY: Duration = Duration::from_secs(30);
 const CONFIRM: Duration = Duration::from_secs(10);
 
 /// Apps that cover the screen but aren't games.
-const NOT_GAMES: &[&str] = &[
+pub(crate) const NOT_GAMES: &[&str] = &[
     "afterlight.exe", "explorer.exe", "applicationframehost.exe", "searchhost.exe", "shellexperiencehost.exe",
     "startmenuexperiencehost.exe", "lockapp.exe", "textinputhost.exe",
     // browsers

@@ -21,14 +21,15 @@ games' way. Press **F7** and the last 30 seconds are saved.
 
 <p align="center"><img src="docs/screenshots/share.jpg" alt="Live screen share" width="520"></p>
 
-Needs Windows 10 (1903+) or 11 and an NVIDIA GPU (AV1 shrinking needs an RTX 40 series).
+Needs Windows 10 (1903+) or 11. Best with a GPU that has a hardware H.264 encoder (without one, Afterlight
+records on the CPU and says so). With several GPUs, the one with the most video memory is used.
 
 ## Why it's light
 
 - **Capture:** Windows.Graphics.Capture (the same API Discord uses). Nothing is injected
   into games, so it's safe with anti-cheat.
 - **No CPU copies of frames:** the captured frame is a GPU texture. The GPU's video engine
-  converts it to NV12, and NVENC (via NVIDIA's Media Foundation encoder) compresses it.
+  converts it to NV12, and the GPU's hardware encoder (through Media Foundation) compresses it.
 - **Fixed 60 fps pacing, drop instead of block:** if the encoder is busy, a frame is skipped.
   The game never waits on the recorder.
 - **Replay buffer of compressed packets in RAM** (about 100 MB for 30 s at 1440p). Saving a
@@ -71,15 +72,17 @@ The window drives the share in the tray process over a local named pipe (`src/ip
 
 Live P2P screen sharing to up to 20 friends, who watch in their browser. Go live from the
 Share page or the tray menu; copy the link from either. It captures the chosen monitor with
-the same non-injecting capture, encodes once with NVENC (H.264) plus Opus audio, and sends
+the same non-injecting capture, encodes once on the GPU (H.264) plus Opus audio, and sends
 it to each viewer over a direct WebRTC connection. The relay in `screenshare/server` only
 does the handshake and serves the viewer page (see `screenshare/README.md` to deploy it).
 Settings live in `%LOCALAPPDATA%\Afterlight\share.json` (copied once from the old
 `AfterlightShare` folder, so existing links keep working).
 
 **Smaller clips:** after each save the recorder re-encodes the clip to AV1 on the GPU's own
-encoder (RTX 40 series), at background priority, and keeps the original only if that fails.
-About half the size. Turn it off under Settings > Shrink saved clips.
+encoder, at background priority, and keeps the original only if that fails. About half the
+size. Turn it off under Settings > Shrink clips with AV1. GPUs without an AV1 encoder have it
+off by default; turned on, it encodes on the CPU (rav1e, half the cores, background priority)
+and waits while a game is running. Settings shows the encoders in use and the space saved.
 
 **Game tags:** when you press F7 the recorder notes which app is in front (it only asks
 Windows for the foreground window's process, nothing is injected) and stores
@@ -139,7 +142,8 @@ picks them up right away.
 
 ## Build
 
-Requires Rust (MSVC toolchain) on Windows 10 1903+ / Windows 11.
+Requires Rust (MSVC toolchain) and [NASM](https://www.nasm.us/) (for rav1e's assembly; `winget install NASM.NASM`)
+on Windows 10 1903+ / Windows 11.
 
 ```
 cargo build --release
@@ -206,7 +210,7 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | --- | --- |
 | `capture.rs` | WGC monitor capture into a GPU texture |
 | `video.rs` | 60 fps pacing, GPU BGRA to NV12, feeds the encoder |
-| `video_encoder.rs` | Hardware H.264 encoder (NVENC) through Media Foundation |
+| `video_encoder.rs` | H.264 encoder through Media Foundation (hardware, else Windows' CPU encoder) |
 | `audio.rs` | System, mic and voice chat capture into PCM; AAC encoder |
 | `tracks.rs` | The four audio tracks: voice chat apps, mixing |
 | `denoise.rs` | Mic noise removal (RNNoise) on saved clips |
@@ -219,7 +223,9 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | `ipc.rs` | Named pipe between the window and the tray app |
 | `../web/` | The window's web UI: `app.js` (Clips, Settings), `share.js` (Share) |
 | `session_watch.rs` | Opens the session's clips when the fullscreen game closes |
-| `shrink.rs` | Background AV1 re-encode of saved clips (NVENC) |
+| `shrink.rs` | Background AV1 re-encode of saved clips (hardware encoder) |
+| `shrink_cpu.rs` | The same on the CPU (rav1e) for GPUs without AV1; pauses for games |
+| `encoders.rs` | Encoders in use and space saved, for Settings |
 | `sidecar.rs` | clips.json: game, length and resolution of each clip |
 | `user_settings.rs` | Volumes, loudness target, hotkey, start with Windows |
 | `loudness.rs` | LUFS measurement, normalization and peak limiter for saved clips |

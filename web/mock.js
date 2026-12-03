@@ -173,7 +173,7 @@
 
   const settings = {
     system_volume: 100, mic_volume: 160, voice_volume: 100, mic_in_mix: true, voice_in_mix: true, mic_denoise: false, normalize: true, target_lufs: -14,
-    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, clips_after_game: true, discord: false, discord_clip_count: true, autostart: true, steamgriddb_key: '',
+    hotkey: { vk: 0x76, mods: 0 }, clip_seconds: 30, shrink_av1: true, shrink_av1_cpu: false, hw_av1: !location.search.includes('noav1'), shrink_saved: 13_200_000_000, encoders: location.search.includes('noav1') ? 'H.264 on GTX 1660 · AV1 shrink on the CPU' : 'H.264 on RTX 4070 · AV1 shrink on RTX 4070', clips_after_game: true, discord: false, discord_clip_count: true, autostart: true, steamgriddb_key: '',
     recorder_running: true, buffer_mb_per_sec: 7.8, storage_limit_gb: 0,
     exclude_apps: [], audio_apps: ['chrome.exe', 'Discord.exe', 'Spotify.exe', 'cs2.exe'],
     storage_used: lib.clips.reduce((s, c) => s + c.size, 0), favorites_used: lib.clips.filter(c => c.favorite).reduce((s, c) => s + c.size, 0),

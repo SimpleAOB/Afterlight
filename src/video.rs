@@ -131,10 +131,12 @@ fn run_inner(
         MFCreateDXGIDeviceManager(&mut reset_token, &mut manager)?;
         let manager = manager.unwrap();
         manager.ResetDevice(&device, reset_token)?;
-        let mut enc = VideoEncoder::new(&manager, w, h, fps, bitrate)?;
+        let mut enc = VideoEncoder::new(&manager, &dev, w, h, fps, bitrate)?;
 
+        crate::encoders::set_record(if enc.is_software() { None } else { Some(&dev.adapter_name) });
         if let Some(r) = ready.take() {
-            let _ = r.send(Ok(format!("{} on {}", enc.name, dev.adapter_name)));
+            let on = if enc.is_software() { "the CPU" } else { &dev.adapter_name };
+            let _ = r.send(Ok(format!("{} on {on}", enc.name)));
         }
 
         // --- Pacing loop ---

@@ -1084,7 +1084,14 @@ async function loadSettings() {
   $('#s-voice-mix').checked = s.voice_in_mix !== false;
   $('#s-denoise').checked = s.mic_denoise === true;
   $('#s-norm').checked = s.normalize;
-  $('#s-shrink').checked = s.shrink_av1 !== false;
+  // Without a hardware AV1 encoder, shrinking runs on the CPU: its own switch, off by default.
+  const hwAv1 = s.hw_av1 !== false;
+  $('#s-shrink').checked = hwAv1 ? s.shrink_av1 !== false : s.shrink_av1_cpu === true;
+  $('#s-shrink-hint').textContent = (hwAv1
+    ? 'Often about half the size, with little visible loss'
+    : 'Your GPU can’t encode AV1, so this runs on the CPU and is much slower')
+    + (s.shrink_saved > 0 ? ` · ${fmtSize(s.shrink_saved)} saved` : '');
+  $('#s-enc').textContent = s.encoders || '';
   $('#s-after').checked = s.clips_after_game !== false;
   $('#s-discord').checked = s.discord === true;
   $('#s-dcount').checked = s.discord_clip_count !== false;
@@ -1197,7 +1204,8 @@ async function saveSettings() {
   settings.voice_in_mix = $('#s-voice-mix').checked;
   settings.mic_denoise = $('#s-denoise').checked;
   settings.normalize = $('#s-norm').checked;
-  settings.shrink_av1 = $('#s-shrink').checked;
+  if (settings.hw_av1 !== false) settings.shrink_av1 = $('#s-shrink').checked;
+  else settings.shrink_av1_cpu = $('#s-shrink').checked;
   settings.clips_after_game = $('#s-after').checked;
   settings.discord = $('#s-discord').checked;
   settings.discord_clip_count = $('#s-dcount').checked;

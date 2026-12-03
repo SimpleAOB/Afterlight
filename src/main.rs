@@ -25,12 +25,15 @@ mod d3d;
 mod discord;
 mod fit;
 mod game_tag;
+mod hdr;
 mod loudness;
 mod mf;
 mod raw_hotkey;
 mod replay;
 mod session_watch;
+mod encoders;
 mod shrink;
+mod shrink_cpu;
 mod update;
 mod sidecar;
 mod storage;
@@ -756,6 +759,11 @@ fn main() -> Result<()> {
         ui::media::test_cli(&args[i + 1..]);
         return Ok(());
     }
+    // `--shrink-cpu-test <clip> <out.mp4>`: one CPU AV1 encode, logged with its time (for testing).
+    if let Some(i) = args.iter().position(|a| a == "--shrink-cpu-test") {
+        shrink_cpu::test_cli(&args[i + 1..]);
+        return Ok(());
+    }
     // The window (also "--history" from older shortcuts).
     if args.iter().any(|a| a == "--window" || a == "--history") {
         ui::run(&args);
@@ -852,6 +860,10 @@ fn main() -> Result<()> {
         } else {
             let status = recorder().lock().unwrap().as_ref().map(|r| r.status.clone()).unwrap_or_default();
             notify(hwnd, "Replay buffer on", &format!("Press {} to save the last {} s.\n{status}", hotkey_label(), user_settings::clip_seconds()), false);
+        }
+        if video_encoder::SOFTWARE.load(Ordering::Relaxed) {
+            // Replaces the note above: this one matters more.
+            notify(hwnd, "Recording on the CPU", "No hardware video encoder found, so games may run slower. Try updating your graphics driver.", true);
         }
 
         update::start(post_update);

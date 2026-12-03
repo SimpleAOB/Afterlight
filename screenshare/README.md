@@ -7,7 +7,7 @@ deleting this `screenshare` folder removes the feature entirely.
 
 ```
 screenshare/
-  host/     AfterlightShare.exe: captures a monitor, encodes with NVENC, sends to viewers
+  host/     AfterlightShare.exe: captures a monitor, encodes on the GPU, sends to viewers
   server/   The relay: viewer page + WebRTC handshake (Docker, env vars only)
 ```
 
@@ -15,7 +15,7 @@ screenshare/
 
 - **AfterlightShare.exe** captures the monitor with Windows.Graphics.Capture (the same
   non-injecting API the recorder uses, safe with anti-cheat), scales it on the GPU
-  to the resolution you pick, and encodes it once with NVENC (H.264, low-latency,
+  to the resolution you pick, and encodes it once on the GPU (H.264, low-latency,
   no B-frames). System audio is captured with WASAPI loopback and encoded to Opus.
 - Each viewer gets a **direct WebRTC connection** to your PC. The same encoded
   frames go to everyone, so 10 viewers cost one encode and 10× the bitrate in
@@ -139,7 +139,7 @@ while live). Right-click the tray icon to stop or quit.
 | Resolution | Native, 1440p, 1080p, 900p, 720p, 540p. Scaled on the GPU, keeps aspect ratio. |
 | Frame rate | 30 or 60 fps. |
 | Bitrate | 1–30 Mbps. Changes apply instantly while live. The hint under it shows a good range and the upload you need. |
-| Encoder | Fastest (lowest delay, default), Balanced, Best quality (NVENC's speed/quality setting). |
+| Encoder | Fastest (lowest delay, default), Balanced, Best quality (the encoder's speed/quality setting). |
 | Keyframes | Auto sends a keyframe only when a viewer joins or loses packets (best quality). An interval helps if a viewer's picture smears after packet loss. |
 | Monitor | Which display to share. |
 | System audio | On/off and Opus bitrate. Your mic is not included. |

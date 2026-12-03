@@ -143,6 +143,7 @@ fn run_inner(p: &VideoParams, controls: &Controls, sink: &MediaSink, stop: &Atom
         let gop_secs = if p.keyframe_secs == 0 { 10 } else { p.keyframe_secs };
         let mut enc = Encoder::new(
             &manager,
+            (dev.luid, dev.vendor),
             &EncoderParams { width: w, height: h, fps, bitrate, quality: p.quality, gop_frames: gop_secs * fps },
         )?;
         crate::log!("Streaming {}x{} -> {w}x{h} with {} on {}", cap.width, cap.height, enc.name, dev.adapter_name);

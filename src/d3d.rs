@@ -7,40 +7,76 @@ use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LE
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::*;
 
-pub const NVIDIA_VENDOR_ID: u32 = 0x10DE;
 
 pub struct Device {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     pub adapter_name: String,
+    /// The adapter's LUID (as one number) and PCI vendor id, to pick the encoder on the same GPU.
+    pub luid: u64,
+    pub vendor: u32,
 }
 
-pub fn create_device() -> Result<Device> {
+#[derive(Clone, Debug)]
+pub struct AdapterInfo {
+    pub name: String,
+    pub vendor: u32,
+    pub luid: u64,
+    pub vram: u64,
+}
+
+pub fn luid_u64(l: windows::Win32::Foundation::LUID) -> u64 {
+    ((l.HighPart as u32 as u64) << 32) | l.LowPart as u64
+}
+
+/// Hardware GPUs, strongest first. "Strongest" is the most dedicated video
+/// memory: a discrete card beats the integrated GPU, and of two cards the
+/// newer/bigger one usually has more. Ties keep Windows' order.
+pub fn adapters() -> Vec<(IDXGIAdapter1, AdapterInfo)> {
+    let mut v = Vec::new();
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-        // Prefer the NVIDIA adapter so NVENC is reachable; fall back to adapter 0.
-        let mut chosen: Option<(IDXGIAdapter1, String)> = None;
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return v };
         let mut i = 0;
         while let Ok(a) = factory.EnumAdapters1(i) {
-            let desc = a.GetDesc1()?;
-            let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
-            crate::log!("GPU adapter {i}: {name} (vendor {:#06x})", desc.VendorId);
-            if desc.VendorId == NVIDIA_VENDOR_ID && chosen.is_none() {
-                chosen = Some((a.clone(), name.clone()));
-            }
-            if i == 0 && chosen.is_none() && desc.VendorId != NVIDIA_VENDOR_ID {
-                // remember adapter 0 only as a fallback
-            }
             i += 1;
+            let Ok(desc) = a.GetDesc1() else { continue };
+            // Skip the Basic Render Driver and other software adapters.
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || desc.VendorId == 0x1414 {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
+            let info = AdapterInfo { name, vendor: desc.VendorId, luid: luid_u64(desc.AdapterLuid), vram: desc.DedicatedVideoMemory as u64 };
+            v.push((a, info));
         }
-        let (adapter, adapter_name) = match chosen {
+    }
+    v.sort_by(|a, b| b.1.vram.cmp(&a.1.vram));
+    v
+}
+
+/// A device on the strongest GPU.
+pub fn create_device() -> Result<Device> {
+    create_device_on(None)
+}
+
+/// A device on the GPU with this LUID (or the strongest one).
+pub fn create_device_on(luid: Option<u64>) -> Result<Device> {
+    unsafe {
+        let list = adapters();
+        for (i, (_, a)) in list.iter().enumerate() {
+            crate::log!("GPU {i}: {} (vendor {:#06x}, {} MB)", a.name, a.vendor, a.vram / 1_048_576);
+        }
+        let chosen = luid.and_then(|l| list.iter().find(|(_, a)| a.luid == l)).or(list.first()).cloned();
+        let (adapter, info) = match chosen {
             Some(c) => c,
             None => {
+                let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
                 let a = factory.EnumAdapters1(0)?;
                 let d = a.GetDesc1()?;
-                (a, String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
+                let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string();
+                (a, AdapterInfo { name, vendor: d.VendorId, luid: luid_u64(d.AdapterLuid), vram: 0 })
             }
         };
+        let adapter_name = info.name.clone();
 
         let mut device = None;
         let mut context = None;
@@ -72,7 +108,7 @@ pub fn create_device() -> Result<Device> {
         }
 
         crate::log!("Using GPU: {adapter_name}");
-        Ok(Device { device, context, adapter_name })
+        Ok(Device { device, context, adapter_name, luid: info.luid, vendor: info.vendor })
     }
 }
 

@@ -7,40 +7,21 @@ use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LE
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::*;
 
-pub const NVIDIA_VENDOR_ID: u32 = 0x10DE;
-
 pub struct Device {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     pub adapter_name: String,
+    pub luid: u64,
+    pub vendor: u32,
 }
 
+/// A device on the strongest GPU (same pick as the recorder).
 pub fn create_device() -> Result<Device> {
     unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-        // Prefer the NVIDIA adapter so NVENC is reachable; fall back to adapter 0.
-        let mut chosen: Option<(IDXGIAdapter1, String)> = None;
-        let mut i = 0;
-        while let Ok(a) = factory.EnumAdapters1(i) {
-            let desc = a.GetDesc1()?;
-            let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
-            crate::log!("GPU adapter {i}: {name} (vendor {:#06x})", desc.VendorId);
-            if desc.VendorId == NVIDIA_VENDOR_ID && chosen.is_none() {
-                chosen = Some((a.clone(), name.clone()));
-            }
-            if i == 0 && chosen.is_none() && desc.VendorId != NVIDIA_VENDOR_ID {
-                // remember adapter 0 only as a fallback
-            }
-            i += 1;
-        }
-        let (adapter, adapter_name) = match chosen {
-            Some(c) => c,
-            None => {
-                let a = factory.EnumAdapters1(0)?;
-                let d = a.GetDesc1()?;
-                (a, String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
-            }
+        let Some((adapter, info)) = crate::d3d::adapters().into_iter().next() else {
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "No GPU found"));
         };
+        let adapter_name = info.name.clone();
 
         let mut device = None;
         let mut context = None;
@@ -72,7 +53,7 @@ pub fn create_device() -> Result<Device> {
         }
 
         crate::log!("Using GPU: {adapter_name}");
-        Ok(Device { device, context, adapter_name })
+        Ok(Device { device, context, adapter_name, luid: info.luid, vendor: info.vendor })
     }
 }
 

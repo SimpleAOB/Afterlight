@@ -2,7 +2,7 @@
 //! the recorder and Discord use, so it is safe with anti-cheat. Each new frame
 //! is copied GPU-to-GPU into `latest`; the video thread samples it at a fixed rate.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use windows::core::{factory, IInspectable, Interface, Result, BOOL};
@@ -12,14 +12,20 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
+use crate::hdr::{self, HdrState, ToneMap};
+
 const MONITORINFOF_PRIMARY: u32 = 1;
+
+fn pool_format(fp16: bool) -> DirectXPixelFormat {
+    if fp16 { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized }
+}
 
 pub struct Monitor {
     pub handle: HMONITOR,
@@ -125,6 +131,7 @@ pub struct Capture {
     pub height: u32,
     /// Incremented for every frame copied into `latest`.
     pub frames: Arc<AtomicU64>,
+    hdr_stop: Arc<AtomicBool>,
 }
 
 impl Capture {
@@ -137,6 +144,12 @@ impl Capture {
             let size = item.Size()?;
             let (width, height) = (size.Width as u32, size.Height as u32);
             crate::log!("Capturing {} -> {width}x{height}", mon.label);
+            // HDR monitor: capture FP16 and tone map to SDR (see hdr.rs).
+            let hdr_info = hdr::monitor_hdr(mon.handle);
+            if let Some(i) = hdr_info {
+                crate::log!("HDR on (SDR white {:.0} nits, peak {:.0} nits): tone mapping to SDR", i.sdr_white, i.peak);
+            }
+            let hdr_state = HdrState::new(hdr_info);
 
             let dxgi: IDXGIDevice = device.cast()?;
             let winrt_dev: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
@@ -159,7 +172,7 @@ impl Capture {
 
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &winrt_dev,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                pool_format(hdr_state.want_fp16()),
                 2,
                 size,
             )?;
@@ -173,14 +186,24 @@ impl Capture {
             // The device is multithread-protected (d3d.rs), so using it from
             // the capture callback thread is safe.
             struct GpuRefs {
+                device: ID3D11Device,
                 ctx: ID3D11DeviceContext,
                 latest: ID3D11Texture2D,
                 winrt_dev: IDirect3DDevice,
+                // Built on the first HDR frame.
+                tone: std::sync::Mutex<Option<ToneMap>>,
             }
             unsafe impl Send for GpuRefs {}
-            let gpu = GpuRefs { ctx: device.GetImmediateContext()?, latest: latest.clone(), winrt_dev: winrt_dev.clone() };
+            let gpu = GpuRefs {
+                device: device.clone(),
+                ctx: device.GetImmediateContext()?,
+                latest: latest.clone(),
+                winrt_dev: winrt_dev.clone(),
+                tone: std::sync::Mutex::new(None),
+            };
             let handler_frames = frames.clone();
-            let cur_size = std::sync::Mutex::new(size);
+            let handler_hdr = hdr_state.clone();
+            let cur = std::sync::Mutex::new((size, hdr_state.want_fp16()));
             pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |sender, _| {
                 let Some(pool) = sender.as_ref() else { return Ok(()) };
                 let frame = match pool.TryGetNextFrame() {
@@ -193,26 +216,60 @@ impl Capture {
                 let tex: ID3D11Texture2D = access.GetInterface()?;
                 let w = (content.Width as u32).min(width);
                 let h = (content.Height as u32).min(height);
-                let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
                 let g = &gpu;
-                g.ctx.CopySubresourceRegion(&g.latest, 0, 0, 0, 0, &tex, 0, Some(&bx));
-                handler_frames.fetch_add(1, Ordering::Release);
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut desc);
+                if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+                    let mut tone = g.tone.lock().unwrap();
+                    if tone.is_none() && !handler_hdr.broken.load(Ordering::Relaxed) {
+                        match ToneMap::new(&g.device, &g.latest, width, height) {
+                            Ok(t) => *tone = Some(t),
+                            Err(e) => {
+                                crate::log!("HDR tone map unavailable: {e}");
+                                handler_hdr.broken.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    if let Some(t) = tone.as_mut() {
+                        t.run(&g.ctx, &tex, w, h, handler_hdr.info());
+                        handler_frames.fetch_add(1, Ordering::Release);
+                    }
+                } else {
+                    let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+                    g.ctx.CopySubresourceRegion(&g.latest, 0, 0, 0, 0, &tex, 0, Some(&bx));
+                    handler_frames.fetch_add(1, Ordering::Release);
+                }
                 drop(frame);
-                let mut cs = cur_size.lock().unwrap();
-                if content.Width != cs.Width || content.Height != cs.Height {
-                    crate::log!("Capture size changed to {}x{}", content.Width, content.Height);
-                    *cs = content;
-                    let _ = pool.Recreate(&g.winrt_dev, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
+                // Size changed or HDR turned on/off: rebuild the pool.
+                let fp16 = handler_hdr.want_fp16();
+                let mut cs = cur.lock().unwrap();
+                if content.Width != cs.0.Width || content.Height != cs.0.Height || fp16 != cs.1 {
+                    if fp16 != cs.1 {
+                        crate::log!("Capture format now {}", if fp16 { "FP16 (HDR)" } else { "BGRA8" });
+                    } else {
+                        crate::log!("Capture size changed to {}x{}", content.Width, content.Height);
+                    }
+                    *cs = (content, fp16);
+                    let _ = pool.Recreate(&g.winrt_dev, pool_format(fp16), 2, content);
                 }
                 Ok(())
             }))?;
             session.StartCapture()?;
-            Ok(Capture { session, pool, latest, width, height, frames })
+            let hdr_stop = Arc::new(AtomicBool::new(false));
+            hdr::watch(mon.handle, hdr_state, hdr_stop.clone());
+            Ok(Capture { session, pool, latest, width, height, frames, hdr_stop })
         }
     }
 
     pub fn stop(&self) {
+        self.hdr_stop.store(true, Ordering::Relaxed);
         let _ = self.session.Close();
         let _ = self.pool.Close();
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.hdr_stop.store(true, Ordering::Relaxed);
     }
 }

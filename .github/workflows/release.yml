@@ -30,6 +30,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # rav1e (CPU AV1 for GPUs without an AV1 encoder) builds assembly with NASM.
+      - uses: ilammy/setup-nasm@v1
+
       # v1.2.3 -> 1.2.3. Hand runs keep the version in Cargo.toml.
       - name: Version
         id: ver

@@ -1,10 +1,9 @@
-//! Hardware H.264 encoder (NVENC through NVIDIA's Media Foundation MFT),
+//! Hardware H.264 encoder (the GPU's own, through Media Foundation),
 //! tuned for live streaming: CBR, no B-frames, low-latency mode, keyframes on
 //! demand, and a bitrate that can change while running.
 
-use windows::core::{Interface, Result, GUID, PWSTR};
+use windows::core::{Interface, Result, GUID};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 
 use super::mf::{self, pack, Output};
@@ -33,61 +32,18 @@ pub struct EncoderParams {
     pub gop_frames: u32,
 }
 
-fn enum_hardware_h264() -> Result<Vec<(IMFActivate, String, String)>> {
-    unsafe {
-        let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
-        let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
-        let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
-        let mut count = 0u32;
-        MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            Some(&input),
-            Some(&output),
-            &mut arr,
-            &mut count,
-        )?;
-        let mut v = Vec::new();
-        for i in 0..count as usize {
-            if let Some(a) = (*arr.add(i)).take() {
-                let name = get_string(&a, &MFT_FRIENDLY_NAME_Attribute).unwrap_or_default();
-                let vendor = get_string(&a, &MFT_ENUM_HARDWARE_VENDOR_ID_Attribute).unwrap_or_default();
-                v.push((a, name, vendor));
-            }
-        }
-        if !arr.is_null() {
-            CoTaskMemFree(Some(arr as *const _));
-        }
-        Ok(v)
-    }
-}
-
-fn get_string(a: &IMFActivate, key: &GUID) -> Option<String> {
-    unsafe {
-        let mut p = PWSTR::null();
-        let mut len = 0u32;
-        a.GetAllocatedString(key, &mut p, &mut len).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
-    }
-}
-
 impl Encoder {
-    pub fn new(manager: &IMFDXGIDeviceManager, p: &EncoderParams) -> Result<Self> {
+    pub fn new(manager: &IMFDXGIDeviceManager, gpu: (u64, u32), p: &EncoderParams) -> Result<Self> {
         unsafe {
-            let list = enum_hardware_h264()?;
-            let pick = list
-                .iter()
-                .position(|(_, _, v)| v.to_ascii_uppercase().contains("VEN_10DE"))
-                .or(if list.is_empty() { None } else { Some(0) });
-            let Some(idx) = pick else {
+            let list = crate::video_encoder::enum_encoders(&MFVideoFormat_H264, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)?;
+            // The encoder on the capture device's GPU.
+            let Some(idx) = crate::video_encoder::pick(&list, gpu.0, gpu.1) else {
                 return Err(windows::core::Error::new(
                     MF_E_TOPO_CODEC_NOT_FOUND,
-                    "No hardware H.264 encoder found. Is the NVIDIA driver installed?",
+                    "No hardware H.264 encoder found. Is the graphics driver installed?",
                 ));
             };
-            let (act, name, _) = &list[idx];
+            let (act, name, _, _) = &list[idx];
             let mft: IMFTransform = act.ActivateObject()?;
 
             let attrs = mft.GetAttributes()?;
