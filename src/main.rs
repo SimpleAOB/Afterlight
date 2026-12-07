@@ -22,6 +22,7 @@ mod clip_writer;
 mod clock;
 mod config;
 mod d3d;
+mod dupl;
 mod discord;
 mod fit;
 mod game_tag;

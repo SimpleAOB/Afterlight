@@ -1100,6 +1100,7 @@ async function loadSettings() {
   setRange('#s-len', Math.max(0, LENGTHS.indexOf(nearest(LENGTHS, s.clip_seconds))));
   $('#s-hotkey').textContent = hotkeyLabel(s.hotkey);
   $('#s-auto').checked = s.autostart;
+  $('#s-cursor').checked = s.capture_cursor !== false;
   $('#s-sgdb').value = s.steamgriddb_key || '';
   setLimitSelect(s.storage_limit_gb || 0);
   syncStorageHint();
@@ -1129,6 +1130,7 @@ $('#s-norm').addEventListener('change', queueSave);
 for (const id of ['#s-mic-mix', '#s-voice-mix', '#s-denoise']) $(id).addEventListener('change', queueSave);
 $('#s-shrink').addEventListener('change', queueSave);
 $('#s-after').addEventListener('change', queueSave);
+$('#s-cursor').addEventListener('change', queueSave);
 $('#s-discord').addEventListener('change', () => { syncDiscordRow(); queueSave(); });
 $('#s-dcount').addEventListener('change', queueSave);
 // Apps: kept out of clips' system audio (apps.js; own list, not Share's).
@@ -1207,6 +1209,7 @@ async function saveSettings() {
   if (settings.hw_av1 !== false) settings.shrink_av1 = $('#s-shrink').checked;
   else settings.shrink_av1_cpu = $('#s-shrink').checked;
   settings.clips_after_game = $('#s-after').checked;
+  settings.capture_cursor = $('#s-cursor').checked;
   settings.discord = $('#s-discord').checked;
   settings.discord_clip_count = $('#s-dcount').checked;
   settings.clip_seconds = LENGTHS[+$('#s-len').value];

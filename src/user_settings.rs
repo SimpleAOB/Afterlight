@@ -5,7 +5,7 @@
 //! live: no restart needed.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
@@ -127,6 +127,9 @@ pub struct UserSettings {
     /// Remove background noise from the mic when a clip is saved.
     #[serde(default)]
     pub mic_denoise: bool,
+    /// Show the mouse pointer in clips and the live share.
+    #[serde(default = "yes")]
+    pub capture_cursor: bool,
 }
 
 impl Default for UserSettings {
@@ -162,6 +165,7 @@ static GAIN_SYS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
 static GAIN_MIC: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static GAIN_VOICE: AtomicU32 = AtomicU32::new(0x3f80_0000);
 static CLIP_SECS: AtomicU32 = AtomicU32::new(30);
+static CURSOR: AtomicBool = AtomicBool::new(true);
 
 /// Make `s` the live settings (volumes take effect on the next audio packet).
 pub fn apply(s: UserSettings) {
@@ -169,6 +173,7 @@ pub fn apply(s: UserSettings) {
     GAIN_MIC.store((s.mic_volume / 100.0).to_bits(), Ordering::Relaxed);
     GAIN_VOICE.store((s.voice_volume / 100.0).to_bits(), Ordering::Relaxed);
     CLIP_SECS.store(s.clip_seconds.clamp(MIN_CLIP_SECONDS, MAX_CLIP_SECONDS), Ordering::Relaxed);
+    CURSOR.store(s.capture_cursor, Ordering::Relaxed);
     *CURRENT.write().unwrap() = Some(s);
 }
 
@@ -180,6 +185,11 @@ pub fn current() -> UserSettings {
 /// changed; a shorter one trims the buffer on the next frame.
 pub fn clip_seconds() -> i64 {
     CLIP_SECS.load(Ordering::Relaxed) as i64
+}
+
+/// Capture the mouse pointer (recorder and screen share; applies live).
+pub fn capture_cursor() -> bool {
+    CURSOR.load(Ordering::Relaxed)
 }
 
 /// Linear gain for an audio source.
@@ -215,5 +225,6 @@ mod tests {
         assert!(s.exclude_apps.is_empty());
         assert_eq!(s.voice_volume, 100.0);
         assert!(s.mic_in_mix && s.voice_in_mix && !s.mic_denoise);
+        assert!(s.capture_cursor);
     }
 }

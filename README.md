@@ -24,6 +24,9 @@ games' way. Press **F7** and the last 30 seconds are saved.
 Needs Windows 10 (1903+) or 11. Best with a GPU that has a hardware H.264 encoder (without one, Afterlight
 records on the CPU and says so). With several GPUs, the one with the most video memory is used.
 
+**No yellow border.** On Windows 10, where Windows won't hide it, Afterlight captures with Desktop
+Duplication instead. If that's unavailable (e.g. the monitor is on a different GPU), the border shows.
+
 ## Why it's light
 
 - **Capture:** Windows.Graphics.Capture (the same API Discord uses). Nothing is injected
@@ -209,6 +212,7 @@ Clip length, FPS and bitrate are still in `src/config.rs`.
 | File | Role |
 | --- | --- |
 | `capture.rs` | WGC monitor capture into a GPU texture |
+| `dupl.rs` | Windows 10 capture (Desktop Duplication, no border), draws the pointer |
 | `video.rs` | 60 fps pacing, GPU BGRA to NV12, feeds the encoder |
 | `video_encoder.rs` | H.264 encoder through Media Foundation (hardware, else Windows' CPU encoder) |
 | `audio.rs` | System, mic and voice chat capture into PCM; AAC encoder |

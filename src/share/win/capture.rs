@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use windows::core::{factory, IInspectable, Interface, Result, BOOL};
 use windows::Foundation::TypedEventHandler;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{LPARAM, RECT};
@@ -19,6 +19,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
+use crate::capture::{use_duplication, Backend};
 use crate::hdr::{self, HdrState, ToneMap};
 
 const MONITORINFOF_PRIMARY: u32 = 1;
@@ -123,8 +124,7 @@ unsafe fn thumbnail(screen: HDC, m: &Monitor, max_w: u32) -> Option<(Vec<u8>, u3
 }
 
 pub struct Capture {
-    session: GraphicsCaptureSession,
-    pool: Direct3D11CaptureFramePool,
+    backend: Backend,
     /// GPU texture holding the newest captured frame (BGRA, monitor size).
     pub latest: ID3D11Texture2D,
     pub width: u32,
@@ -170,6 +170,19 @@ impl Capture {
             device.CreateTexture2D(&desc, None, Some(&mut latest))?;
             let latest = latest.unwrap();
 
+            if use_duplication() {
+                let frames = Arc::new(AtomicU64::new(0));
+                match crate::dupl::Dupl::start(device, mon.handle, &latest, width, height, frames.clone(), hdr_state.clone()) {
+                    Ok(d) => {
+                        crate::log!("Capturing with Desktop Duplication (no border)");
+                        let hdr_stop = Arc::new(AtomicBool::new(false));
+                        hdr::watch(mon.handle, hdr_state, hdr_stop.clone());
+                        return Ok(Capture { backend: Backend::Dupl(d), latest, width, height, frames, hdr_stop });
+                    }
+                    Err(e) => crate::log!("Desktop Duplication unavailable ({e}), using WGC"),
+                }
+            }
+
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
                 &winrt_dev,
                 pool_format(hdr_state.want_fp16()),
@@ -177,8 +190,11 @@ impl Capture {
                 size,
             )?;
             let session = pool.CreateCaptureSession(&item)?;
-            let _ = session.SetIsBorderRequired(false);
-            let _ = session.SetIsCursorCaptureEnabled(true);
+            crate::capture::hide_border(&session);
+            let cursor_on = crate::user_settings::capture_cursor();
+            let _ = session.SetIsCursorCaptureEnabled(cursor_on);
+            let cursor_session = session.clone();
+            let cursor_last = AtomicBool::new(cursor_on);
             let interval = windows::Foundation::TimeSpan { Duration: crate::share::win::clock::HNS_PER_SEC / fps.max(1) as i64 };
             let _ = session.SetMinUpdateInterval(interval);
 
@@ -206,6 +222,11 @@ impl Capture {
             let cur = std::sync::Mutex::new((size, hdr_state.want_fp16()));
             pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |sender, _| {
                 let Some(pool) = sender.as_ref() else { return Ok(()) };
+                // Setting changed: applies from the next frame.
+                let want = crate::user_settings::capture_cursor();
+                if cursor_last.swap(want, Ordering::Relaxed) != want {
+                    let _ = cursor_session.SetIsCursorCaptureEnabled(want);
+                }
                 let frame = match pool.TryGetNextFrame() {
                     Ok(f) => f,
                     Err(_) => return Ok(()),
@@ -257,14 +278,13 @@ impl Capture {
             session.StartCapture()?;
             let hdr_stop = Arc::new(AtomicBool::new(false));
             hdr::watch(mon.handle, hdr_state, hdr_stop.clone());
-            Ok(Capture { session, pool, latest, width, height, frames, hdr_stop })
+            Ok(Capture { backend: Backend::Wgc { session, pool }, latest, width, height, frames, hdr_stop })
         }
     }
 
     pub fn stop(&self) {
         self.hdr_stop.store(true, Ordering::Relaxed);
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        self.backend.stop();
     }
 }
 

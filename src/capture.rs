@@ -10,13 +10,17 @@
 //! hdr.rs tone maps them into `latest`, so `latest` is always SDR BGRA8.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use windows::core::{factory, IInspectable, Interface, Result};
+use windows::core::{factory, h, IInspectable, Interface, Result};
+use windows::Foundation::Metadata::ApiInformation;
 use windows::Foundation::TypedEventHandler;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
+};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
@@ -32,9 +36,64 @@ fn pool_format(fp16: bool) -> DirectXPixelFormat {
     if fp16 { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized }
 }
 
+/// Windows 11 lets the app hide the yellow capture border. Windows 10 doesn't.
+pub fn can_hide_border() -> bool {
+    static OK: OnceLock<bool> = OnceLock::new();
+    *OK.get_or_init(|| {
+        let present = ApiInformation::IsPropertyPresent(h!("Windows.Graphics.Capture.GraphicsCaptureSession"), h!("IsBorderRequired"))
+            .unwrap_or(false);
+        if !present {
+            crate::log!("Capture border can't be hidden on this Windows version");
+            return false;
+        }
+        match GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless).and_then(|op| op.join()) {
+            Ok(AppCapabilityAccessStatus::Allowed) => true,
+            Ok(s) => {
+                crate::log!("Borderless capture not allowed ({s:?})");
+                false
+            }
+            Err(e) => {
+                crate::log!("Borderless capture not available: {e}");
+                false
+            }
+        }
+    })
+}
+
+/// Turns off the yellow capture border where Windows allows it.
+pub fn hide_border(session: &GraphicsCaptureSession) {
+    if can_hide_border() {
+        if let Err(e) = session.SetIsBorderRequired(false) {
+            crate::log!("Couldn't hide capture border: {e}");
+        }
+    }
+}
+
+/// Capture with Desktop Duplication instead of WGC: on Windows 10, where WGC
+/// always shows the border. AFTERLIGHT_DUPL=1 forces it (for testing).
+pub fn use_duplication() -> bool {
+    std::env::var_os("AFTERLIGHT_DUPL").is_some_and(|v| v == "1") || !can_hide_border()
+}
+
+pub(crate) enum Backend {
+    Wgc { session: GraphicsCaptureSession, pool: Direct3D11CaptureFramePool },
+    Dupl(crate::dupl::Dupl),
+}
+
+impl Backend {
+    pub(crate) fn stop(&self) {
+        match self {
+            Backend::Wgc { session, pool } => {
+                let _ = session.Close();
+                let _ = pool.Close();
+            }
+            Backend::Dupl(d) => d.stop(),
+        }
+    }
+}
+
 pub struct Capture {
-    session: GraphicsCaptureSession,
-    pool: Direct3D11CaptureFramePool,
+    backend: Backend,
     /// GPU texture holding the newest captured frame (BGRA, monitor size).
     pub latest: ID3D11Texture2D,
     pub width: u32,
@@ -78,6 +137,19 @@ impl Capture {
             device.CreateTexture2D(&desc, None, Some(&mut latest))?;
             let latest = latest.unwrap();
 
+            if use_duplication() {
+                let frames = Arc::new(AtomicU64::new(0));
+                match crate::dupl::Dupl::start(device, hmon, &latest, width, height, frames.clone(), hdr_state.clone()) {
+                    Ok(d) => {
+                        crate::log!("Capturing with Desktop Duplication (no border)");
+                        let hdr_stop = Arc::new(AtomicBool::new(false));
+                        hdr::watch(hmon, hdr_state, hdr_stop.clone());
+                        return Ok(Capture { backend: Backend::Dupl(d), latest, width, height, frames, hdr_stop });
+                    }
+                    Err(e) => crate::log!("Desktop Duplication unavailable ({e}), using WGC"),
+                }
+            }
+
             // Free-threaded pool: FrameArrived fires on a worker thread, no
             // dispatcher/message loop needed. 2 buffers is what OBS uses.
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
@@ -87,9 +159,11 @@ impl Capture {
                 size,
             )?;
             let session = pool.CreateCaptureSession(&item)?;
-            // Win 11: no yellow border. Ignore failures on builds without it.
-            let _ = session.SetIsBorderRequired(false);
-            let _ = session.SetIsCursorCaptureEnabled(true);
+            hide_border(&session);
+            let cursor_on = crate::user_settings::capture_cursor();
+            let _ = session.SetIsCursorCaptureEnabled(cursor_on);
+            let cursor_session = session.clone();
+            let cursor_last = AtomicBool::new(cursor_on);
             // Win 11 24H2+: don't deliver more frames than we encode (saves
             // work on high-refresh monitors). Older builds just ignore this.
             let interval = windows::Foundation::TimeSpan {
@@ -125,6 +199,11 @@ impl Capture {
             pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(
                 move |sender, _| {
                     let Some(pool) = sender.as_ref() else { return Ok(()) };
+                    // Setting changed: applies from the next frame.
+                    let want = crate::user_settings::capture_cursor();
+                    if cursor_last.swap(want, Ordering::Relaxed) != want {
+                        let _ = cursor_session.SetIsCursorCaptureEnabled(want);
+                    }
                     let frame = match pool.TryGetNextFrame() {
                         Ok(f) => f,
                         Err(_) => return Ok(()),
@@ -181,14 +260,13 @@ impl Capture {
             let hdr_stop = Arc::new(AtomicBool::new(false));
             hdr::watch(hmon, hdr_state, hdr_stop.clone());
 
-            Ok(Capture { session, pool, latest, width, height, frames, hdr_stop })
+            Ok(Capture { backend: Backend::Wgc { session, pool }, latest, width, height, frames, hdr_stop })
         }
     }
 
     pub fn stop(&self) {
         self.hdr_stop.store(true, Ordering::Relaxed);
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        self.backend.stop();
     }
 }
 
