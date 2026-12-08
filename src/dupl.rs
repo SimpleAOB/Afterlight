@@ -102,7 +102,15 @@ impl Hub {
         // the hub thread (and is multithread-protected anyway).
         unsafe impl Send for Refs {}
         let output = find_output(adapter, hmon)?;
-        let rect = unsafe { output.GetDesc()? }.DesktopCoordinates;
+        // Real pixels, not DPI-scaled: without this, a 125% scaled 4K screen
+        // reads as 3072x1728 and only its top-left part gets captured.
+        let rect = unsafe {
+            let prev = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let d = output.GetDesc();
+            SetThreadDpiAwarenessContext(prev);
+            d?
+        }
+        .DesktopCoordinates;
         let (width, height) = ((rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
         let device = unsafe {
             let mut device = None;
