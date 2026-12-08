@@ -3,76 +3,227 @@
 //! is injected into games. Windows 10 always draws WGC's border; duplication
 //! has none. The mouse pointer isn't in the image, so it's drawn on top here.
 //!
-//! Frames go into `desk` (copied, or tone mapped when HDR is on), then
-//! `desk` + pointer into `latest`, the same texture WGC capture fills.
+//! Windows allows one duplication of a monitor per process, and the recorder
+//! and Share often capture the same one. So each monitor has one `Hub`: a
+//! thread with its own D3D device that duplicates into a shared texture
+//! (desktop + pointer). Every `Dupl` (recorder, Share) opens that texture on
+//! its own device and copies new frames into its `latest`.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use windows::core::{s, Interface, Result, PCSTR};
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST};
+use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
-use crate::hdr::{HdrState, ToneMap};
+use crate::hdr::{self, HdrState, ToneMap};
 
+fn err(msg: &str) -> windows::core::Error {
+    windows::core::Error::new(E_FAIL, msg)
+}
+
+/// One duplication of a monitor, shared by everyone capturing it.
+struct Hub {
+    /// Shared texture handle (legacy, keyed mutex), for OpenSharedResource.
+    handle: isize,
+    luid: u64,
+    width: u32,
+    height: u32,
+    note: Arc<Note>,
+    stop: Arc<AtomicBool>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Frames written to the shared texture so far, and a wake-up for readers.
+#[derive(Default)]
+struct Note {
+    count: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl Note {
+    fn signal(&self) {
+        *self.count.lock().unwrap() += 1;
+        self.cv.notify_all();
+    }
+
+    /// Waits up to 100 ms for a frame newer than `seen`.
+    fn wait(&self, seen: u64) -> u64 {
+        let c = self.count.lock().unwrap();
+        *self.cv.wait_timeout_while(c, Duration::from_millis(100), |c| *c == seen).unwrap().0
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.lock().unwrap().take() {
+            let _ = t.join();
+        }
+    }
+}
+
+static HUBS: Mutex<Option<HashMap<isize, Weak<Hub>>>> = Mutex::new(None);
+
+fn adapter_luid(a: &IDXGIAdapter) -> Result<u64> {
+    Ok(crate::d3d::luid_u64(unsafe { a.GetDesc()? }.AdapterLuid))
+}
+
+/// The running hub for `hmon`, or a new one on `adapter`.
+fn hub(adapter: &IDXGIAdapter, hmon: HMONITOR) -> Result<Arc<Hub>> {
+    let mut hubs = HUBS.lock().unwrap();
+    let map = hubs.get_or_insert_with(HashMap::new);
+    map.retain(|_, h| h.strong_count() > 0);
+    if let Some(h) = map.get(&(hmon.0 as isize)).and_then(Weak::upgrade) {
+        return Ok(h);
+    }
+    let h = Hub::start(adapter, hmon)?;
+    map.insert(hmon.0 as isize, Arc::downgrade(&h));
+    Ok(h)
+}
+
+impl Hub {
+    fn start(adapter: &IDXGIAdapter, hmon: HMONITOR) -> Result<Arc<Hub>> {
+        struct Refs {
+            device: ID3D11Device,
+            output: IDXGIOutput1,
+            out: ID3D11Texture2D,
+        }
+        // D3D11/DXGI objects aren't marked Send; the device is only used by
+        // the hub thread (and is multithread-protected anyway).
+        unsafe impl Send for Refs {}
+        let output = find_output(adapter, hmon)?;
+        let rect = unsafe { output.GetDesc()? }.DesktopCoordinates;
+        let (width, height) = ((rect.right - rect.left).max(1) as u32, (rect.bottom - rect.top).max(1) as u32);
+        let device = unsafe {
+            let mut device = None;
+            D3D11CreateDevice(
+                adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )?;
+            let device = device.ok_or_else(|| err("no device"))?;
+            let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+            device
+        };
+        let out = tex(
+            &device,
+            width,
+            height,
+            (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX.0 as u32,
+            None,
+        )?;
+        let handle = unsafe { out.cast::<IDXGIResource>()?.GetSharedHandle()? }.0 as isize;
+        let luid = adapter_luid(adapter)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let note = Arc::new(Note::default());
+        let hub = Arc::new(Hub { handle, luid, width, height, note: note.clone(), stop: stop.clone(), thread: Mutex::new(None) });
+        let refs = Refs { device, output, out };
+        let (tx, rx) = mpsc::channel::<Result<()>>();
+        let hdr_state = HdrState::new(hdr::monitor_hdr(hmon));
+        hdr::watch(hmon, hdr_state.clone(), stop.clone());
+        let thread = std::thread::Builder::new()
+            .name("dupl".into())
+            .spawn(move || {
+                let r = refs;
+                run(&r.device, &r.output, &r.out, width, height, &note, &hdr_state, &stop, tx);
+            })
+            .map_err(|e| err(&e.to_string()))?;
+        match rx.recv() {
+            Ok(Ok(())) => {
+                *hub.thread.lock().unwrap() = Some(thread);
+                Ok(hub)
+            }
+            // Dropping the hub stops the thread (and the HDR watcher).
+            Ok(Err(e)) => {
+                *hub.thread.lock().unwrap() = Some(thread);
+                Err(e)
+            }
+            Err(_) => Err(err("duplication thread ended")),
+        }
+    }
+}
+
+/// One capture's view of a hub: copies each new frame into its `latest`.
 pub struct Dupl {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Dupl {
-    /// Starts duplicating `hmon` into `latest`. Fails if the monitor isn't on
-    /// `device`'s GPU or Windows refuses duplication; the caller then uses WGC.
-    pub fn start(
-        device: &ID3D11Device,
-        hmon: HMONITOR,
-        latest: &ID3D11Texture2D,
-        width: u32,
-        height: u32,
-        frames: Arc<AtomicU64>,
-        hdr: Arc<HdrState>,
-    ) -> Result<Dupl> {
+    /// Starts duplicating `hmon` into `latest` (on `device`). Fails if the
+    /// monitor isn't on `device`'s GPU or Windows refuses duplication; the
+    /// caller then uses WGC.
+    pub fn start(device: &ID3D11Device, hmon: HMONITOR, latest: &ID3D11Texture2D, frames: Arc<AtomicU64>) -> Result<Dupl> {
         struct Refs {
             device: ID3D11Device,
             latest: ID3D11Texture2D,
-            output: IDXGIOutput1,
+            shared: ID3D11Texture2D,
+            mutex: IDXGIKeyedMutex,
         }
-        // D3D11/DXGI objects aren't marked Send, but the device is
-        // multithread-protected (d3d.rs).
+        // The device is multithread-protected (d3d.rs).
         unsafe impl Send for Refs {}
-        let refs = Refs { device: device.clone(), latest: latest.clone(), output: find_output(device, hmon)? };
+        let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()? };
+        let hub = hub(&adapter, hmon)?;
+        if hub.luid != adapter_luid(&adapter)? {
+            return Err(err("monitor is being captured on another GPU"));
+        }
+        let mut shared: Option<ID3D11Texture2D> = None;
+        unsafe { device.OpenSharedResource(HANDLE(hub.handle as *mut _), &mut shared)? };
+        let shared = shared.ok_or_else(|| err("couldn't open the shared frame"))?;
+        let mutex: IDXGIKeyedMutex = shared.cast()?;
+        let mut ld = D3D11_TEXTURE2D_DESC::default();
+        unsafe { latest.GetDesc(&mut ld) };
+        let (w, h) = (ld.Width.min(hub.width), ld.Height.min(hub.height));
+        let refs = Refs { device: device.clone(), latest: latest.clone(), shared, mutex };
         let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel::<Result<()>>();
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
-            .name("dupl".into())
+            .name("dupl-copy".into())
             .spawn(move || {
                 let r = refs;
-                run(&r.device, &r.output, &r.latest, width, height, &frames, &hdr, &thread_stop, tx);
+                let Ok(ctx) = (unsafe { r.device.GetImmediateContext() }) else { return };
+                let bx = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+                // 0, so a desktop that's already up (and not changing) is copied once.
+                let mut seen = 0;
+                while !thread_stop.load(Ordering::Relaxed) {
+                    let now = hub.note.wait(seen);
+                    if now == seen {
+                        continue;
+                    }
+                    seen = now;
+                    unsafe {
+                        if r.mutex.AcquireSync(0, 100).is_err() {
+                            continue;
+                        }
+                        ctx.CopySubresourceRegion(&r.latest, 0, 0, 0, 0, &r.shared, 0, Some(&bx));
+                        let _ = r.mutex.ReleaseSync(0);
+                    }
+                    frames.fetch_add(1, Ordering::Release);
+                }
+                // `hub` drops here; the last one stops the duplication.
             })
-            .map_err(|e| windows::core::Error::new(E_FAIL, e.to_string()))?;
-        match rx.recv() {
-            Ok(Ok(())) => Ok(Dupl { stop, thread: Some(thread) }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(e)
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(windows::core::Error::new(E_FAIL, "duplication thread ended"))
-            }
-        }
+            .map_err(|e| err(&e.to_string()))?;
+        Ok(Dupl { stop, thread: Some(thread) })
     }
 
-    /// Stops the capture thread (it exits within ~100 ms).
+    /// Stops copying (the thread exits within ~100 ms).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -88,9 +239,8 @@ impl Drop for Dupl {
 }
 
 /// The output for `hmon` on the device's own GPU (duplication only works there).
-fn find_output(device: &ID3D11Device, hmon: HMONITOR) -> Result<IDXGIOutput1> {
+fn find_output(adapter: &IDXGIAdapter, hmon: HMONITOR) -> Result<IDXGIOutput1> {
     unsafe {
-        let adapter = device.cast::<IDXGIDevice>()?.GetAdapter()?;
         let mut i = 0;
         while let Ok(output) = adapter.EnumOutputs(i) {
             i += 1;
@@ -98,7 +248,7 @@ fn find_output(device: &ID3D11Device, hmon: HMONITOR) -> Result<IDXGIOutput1> {
                 return output.cast();
             }
         }
-        Err(windows::core::Error::new(E_FAIL, "monitor isn't on the capture GPU"))
+        Err(err("monitor isn't on the capture GPU"))
     }
 }
 
@@ -116,7 +266,7 @@ fn open(device: &ID3D11Device, output: &IDXGIOutput1, fp16: bool) -> Result<IDXG
     }
 }
 
-fn tex(device: &ID3D11Device, w: u32, h: u32, bind: u32, data: Option<&[u8]>) -> Result<ID3D11Texture2D> {
+fn tex(device: &ID3D11Device, w: u32, h: u32, bind: u32, misc: u32, data: Option<&[u8]>) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w,
         Height: h,
@@ -127,7 +277,7 @@ fn tex(device: &ID3D11Device, w: u32, h: u32, bind: u32, data: Option<&[u8]>) ->
         Usage: D3D11_USAGE_DEFAULT,
         BindFlags: bind,
         CPUAccessFlags: 0,
-        MiscFlags: 0,
+        MiscFlags: misc,
     };
     let init = data.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 });
     let mut t = None;
@@ -139,10 +289,10 @@ fn tex(device: &ID3D11Device, w: u32, h: u32, bind: u32, data: Option<&[u8]>) ->
 fn run(
     device: &ID3D11Device,
     output: &IDXGIOutput1,
-    latest: &ID3D11Texture2D,
+    out: &ID3D11Texture2D,
     width: u32,
     height: u32,
-    frames: &AtomicU64,
+    note: &Note,
     hdr: &HdrState,
     stop: &AtomicBool,
     ready: mpsc::Sender<Result<()>>,
@@ -153,14 +303,14 @@ fn run(
     }
     let setup = (|| -> Result<_> {
         let ctx = unsafe { device.GetImmediateContext()? };
-        let mt: ID3D11Multithread = device.cast()?;
-        let desk = tex(device, width, height, (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32, None)?;
-        let pointer = Pointer::new(device, latest)?;
+        let mutex: IDXGIKeyedMutex = out.cast()?;
+        let desk = tex(device, width, height, (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32, 0, None)?;
+        let pointer = Pointer::new(device, out)?;
         let fp16 = hdr.want_fp16();
         let dup = open(device, output, fp16)?;
-        Ok((ctx, mt, desk, pointer, dup, fp16))
+        Ok((ctx, mutex, desk, pointer, dup, fp16))
     })();
-    let (ctx, mt, desk, mut pointer, dup, mut dup_fp16) = match setup {
+    let (ctx, mutex, desk, mut pointer, dup, mut dup_fp16) = match setup {
         Ok(s) => {
             let _ = ready.send(Ok(()));
             s
@@ -262,12 +412,14 @@ fn run(
 
         if changed && have_frame {
             unsafe {
-                mt.Enter();
-                ctx.CopyResource(latest, &desk);
+                if mutex.AcquireSync(0, 100).is_err() {
+                    continue;
+                }
+                ctx.CopyResource(out, &desk);
                 pointer.draw(&ctx);
-                mt.Leave();
+                let _ = mutex.ReleaseSync(0);
             }
-            frames.fetch_add(1, Ordering::Release);
+            note.signal();
         }
     }
 }
@@ -310,7 +462,7 @@ struct Params {
 }
 
 impl Pointer {
-    fn new(device: &ID3D11Device, latest: &ID3D11Texture2D) -> Result<Pointer> {
+    fn new(device: &ID3D11Device, target: &ID3D11Texture2D) -> Result<Pointer> {
         unsafe {
             let vs_code = compile(s!("vs"), s!("vs_5_0"))?;
             let ps_code = compile(s!("ps"), s!("ps_5_0"))?;
@@ -346,7 +498,7 @@ impl Pointer {
             let xor = blend_state(D3D11_BLEND_INV_DEST_COLOR, D3D11_BLEND_INV_SRC_COLOR)?;
             let blend = blend_state(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA)?;
             let mut rtv = None;
-            device.CreateRenderTargetView(latest, None, Some(&mut rtv))?;
+            device.CreateRenderTargetView(target, None, Some(&mut rtv))?;
             Ok(Pointer {
                 vs: vs.unwrap(),
                 ps: ps.unwrap(),
@@ -408,7 +560,7 @@ impl Pointer {
             }
         }
         let srv = |data: &[u8]| -> Result<ID3D11ShaderResourceView> {
-            let t = tex(device, w as u32, h as u32, D3D11_BIND_SHADER_RESOURCE.0 as u32, Some(data))?;
+            let t = tex(device, w as u32, h as u32, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0, Some(data))?;
             let mut v = None;
             unsafe { device.CreateShaderResourceView(&t, None, Some(&mut v))? };
             Ok(v.unwrap())
@@ -419,7 +571,7 @@ impl Pointer {
         Ok(())
     }
 
-    /// Draws the pointer into `latest`. Call with the device lock held.
+    /// Draws the pointer into the hub texture. Call with its keyed mutex held.
     unsafe fn draw(&self, ctx: &ID3D11DeviceContext) {
         if !self.visible || self.layers[0].is_none() || !crate::user_settings::capture_cursor() {
             return;

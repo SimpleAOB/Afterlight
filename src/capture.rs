@@ -139,11 +139,11 @@ impl Capture {
 
             if use_duplication() {
                 let frames = Arc::new(AtomicU64::new(0));
-                match crate::dupl::Dupl::start(device, hmon, &latest, width, height, frames.clone(), hdr_state.clone()) {
+                match crate::dupl::Dupl::start(device, hmon, &latest, frames.clone()) {
                     Ok(d) => {
                         crate::log!("Capturing with Desktop Duplication (no border)");
-                        let hdr_stop = Arc::new(AtomicBool::new(false));
-                        hdr::watch(hmon, hdr_state, hdr_stop.clone());
+                        // The duplication watches HDR itself.
+                        let hdr_stop = Arc::new(AtomicBool::new(true));
                         return Ok(Capture { backend: Backend::Dupl(d), latest, width, height, frames, hdr_stop });
                     }
                     Err(e) => crate::log!("Desktop Duplication unavailable ({e}), using WGC"),
