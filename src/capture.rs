@@ -121,6 +121,22 @@ impl Capture {
             let dxgi: IDXGIDevice = device.cast()?;
             let winrt_dev: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()?;
 
+            if use_duplication() {
+                let frames = Arc::new(AtomicU64::new(0));
+                match crate::dupl::Dupl::start(device, hmon, frames.clone()) {
+                    Ok(d) => {
+                        // The hub's size wins: it's the monitor's real desktop size,
+                        // and `latest` must match it or frames get cropped.
+                        crate::log!("Capturing with Desktop Duplication (no border): {}x{} (WGC size {width}x{height})", d.width, d.height);
+                        let (latest, width, height) = (d.latest.clone(), d.width, d.height);
+                        // The duplication watches HDR itself.
+                        let hdr_stop = Arc::new(AtomicBool::new(true));
+                        return Ok(Capture { backend: Backend::Dupl(d), latest, width, height, frames, hdr_stop });
+                    }
+                    Err(e) => crate::log!("Desktop Duplication unavailable ({e}), using WGC"),
+                }
+            }
+
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: width,
                 Height: height,
@@ -136,19 +152,6 @@ impl Capture {
             let mut latest = None;
             device.CreateTexture2D(&desc, None, Some(&mut latest))?;
             let latest = latest.unwrap();
-
-            if use_duplication() {
-                let frames = Arc::new(AtomicU64::new(0));
-                match crate::dupl::Dupl::start(device, hmon, &latest, frames.clone()) {
-                    Ok(d) => {
-                        crate::log!("Capturing with Desktop Duplication (no border)");
-                        // The duplication watches HDR itself.
-                        let hdr_stop = Arc::new(AtomicBool::new(true));
-                        return Ok(Capture { backend: Backend::Dupl(d), latest, width, height, frames, hdr_stop });
-                    }
-                    Err(e) => crate::log!("Desktop Duplication unavailable ({e}), using WGC"),
-                }
-            }
 
             // Free-threaded pool: FrameArrived fires on a worker thread, no
             // dispatcher/message loop needed. 2 buffers is what OBS uses.
